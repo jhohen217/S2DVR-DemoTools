@@ -1142,7 +1142,10 @@ fn cmd_suppress(
             overlay_clip: if effects_only {
                 Default::default()
             } else {
-                let clips = suppress::attack_overlay_clips(&demo, &index, entity_index, &shots)?;
+                let writes = boundary::field_writes(&demo, &index, entity_index, i32::MIN, i32::MAX)?;
+                let (_, restarts) = suppress::pose_restarts(&writes);
+                let mut clips = suppress::attack_overlays(entity_index, &shots, &restarts);
+                clips.retain(|tick, _| (from_tick..=to_tick).contains(tick));
                 if clips.is_empty() {
                     BTreeMap::new()
                 } else {
@@ -1981,37 +1984,55 @@ fn cmd_overlay(
     let demo = map_demo(path)?;
     let index = DemoIndex::build(&demo)?;
 
-    let shots = match shots_from {
-        Some(source) => {
-            let mapped = map_demo(source)?;
-            suppress::shots(&mapped, &DemoIndex::build(&mapped)?)?
-        }
-        None => suppress::shots(&demo, &index)?,
+    // Warm up sparse slots before the requested window. Learn clip identities
+    // from the untouched recording, never from whatever survived suppression.
+    let writes = boundary::field_writes(&demo, &index, entity, i32::MIN, to)?;
+    let (decoded, restarts) = suppress::pose_restarts(&writes);
+    let (shots, mut overlays) = if let Some(source) = shots_from {
+        let mapped = map_demo(source)?;
+        let source_index = DemoIndex::build(&mapped)?;
+        let shots = suppress::shots(&mapped, &source_index)?;
+        let fields = boundary::field_writes(&mapped, &source_index, entity, i32::MIN, i32::MAX)?;
+        let (_, source_restarts) = suppress::pose_restarts(&fields);
+        let overlays = suppress::attack_overlays(entity, &shots, &source_restarts);
+        (shots, overlays)
+    } else {
+        let shots = suppress::shots(&demo, &index)?;
+        let overlays = suppress::attack_overlays(entity, &shots, &restarts);
+        (shots, overlays)
     };
-    let firing: std::collections::BTreeSet<i32> = shots
-        .into_iter()
-        .filter(|shot| shot.entity_index == entity)
+    let firing: std::collections::BTreeSet<i32> = shots.iter()
+        .filter(|shot| shot.entity_index == entity && (from..=to).contains(&shot.tick))
         .map(|shot| shot.tick)
         .collect();
-
-    let writes = boundary::field_writes(&demo, &index, entity, from, to)?;
-    let (decoded_ticks, restarts) = suppress::pose_restarts(&writes);
+    overlays.retain(|tick, _| firing.contains(tick));
 
     println!("file   {}", path.display());
     println!("entity {entity}");
     println!("  shots recorded     {}", firing.len());
     anyhow::ensure!(
         !firing.is_empty(),
-        "no shots to check against — pass --shots-from with the unedited demo, or this check passes for the wrong reason"
+        "no shots in range to check against — pass --shots-from with the unedited demo"
     );
+    let decoded_ticks = decoded.iter().filter(|tick| (from..=to).contains(tick)).count();
     println!("  ticks decoded      {decoded_ticks}");
-
     anyhow::ensure!(decoded_ticks > 0, "no pose samples decoded for this entity and tick range");
+    let mut matched = 0usize;
+    let mut coincident = 0usize;
     let mut per_clip: std::collections::BTreeMap<u32, (usize, usize, usize)> = Default::default();
     for (tick, restart) in &restarts {
+        if *tick < from {
+            continue;
+        }
         let entry = per_clip.entry(restart.clip).or_default();
         entry.0 += 1;
         if suppress::near_shot(&firing, *tick) {
+            coincident += 1;
+            if overlays.range(tick.saturating_sub(2)..=tick.saturating_add(2))
+                .any(|(_, &clip)| clip == restart.clip)
+            {
+                matched += 1;
+            }
             entry.1 += 1;
             if restart.is_new() {
                 entry.2 += 1;
@@ -2021,17 +2042,16 @@ fn cmd_overlay(
     let mut ranked: Vec<_> = per_clip.into_iter().collect();
     ranked.sort_by_key(|(_, (_, on_shot, _))| std::cmp::Reverse(*on_shot));
 
-    println!("\n  clip   restarts  on a shot  of those, first-of-burst");
+    println!("\n  clip   restarts  near shot  of those, first-of-burst");
     for (clip, (total, on_shot, fresh)) in ranked.iter().take(8) {
         println!("  {clip:>5}  {total:>8}  {on_shot:>9}  {fresh:>23}");
     }
-    match ranked.first() {
-        Some((clip, (_, on_shot, fresh))) if *on_shot > 0 => {
-            println!(
-                "\nattack overlay: clip {clip}, starting {on_shot} time(s) on a shot ({fresh} of them the first of a burst)."
-            );
-        }
-        _ => println!("\nno attack overlay starts on any recorded shot."),
+    let covered = overlays.keys().filter(|tick| decoded.binary_search(tick).is_ok()).count();
+    println!("\nIdentified overlay clips for {} of {} shot ticks.", overlays.len(), firing.len());
+    println!("Matched overlay restarts near shots: {matched}");
+    println!("Other nearby restarts: {}", coincident - matched);
+    if covered != firing.len() {
+        println!("Inconclusive for {} shot ticks without a unique clip or decoded pose.", firing.len() - covered);
     }
     Ok(())
 }

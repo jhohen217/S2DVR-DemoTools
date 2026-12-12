@@ -96,25 +96,51 @@ pub fn entity_index(handle: u32) -> i32 {
     (handle & 0x7FF) as i32
 }
 
-/// Identify the selected pawn's attack overlays from the entire recording.
-/// A layer can restart once per burst, so even one restart near a shot counts.
-pub(crate) fn attack_overlay_clips(
-    demo: &[u8],
-    index: &DemoIndex,
+/// Pick a clip from the original recording, before any changes to its timing.
+/// A walk cycle can wrap close to a shot. Prefer a repeatable clip and initial
+/// phase on the exact firing tick for the same item, and abstain on ties.
+pub(crate) fn attack_overlays(
     entity: i32,
     shots: &[Shot],
-) -> Result<BTreeSet<u32>> {
-    let firing: BTreeSet<_> = shots
-        .iter()
-        .filter(|shot| shot.entity_index == entity)
-        .map(|shot| shot.tick)
-        .collect();
-    let writes = crate::boundary::field_writes(demo, index, entity, i32::MIN, i32::MAX)?;
-    // Multiple layers can restart together. Keep all matching clips.
-    Ok(pose_restarts(&writes).1.into_iter()
-        .filter(|(tick, _)| near_shot(&firing, *tick))
-        .map(|(_, restart)| restart.clip)
-        .collect())
+    restarts: &[(i32, crate::poserecipe::Restart)],
+) -> BTreeMap<i32, u32> {
+    let mut starts = BTreeMap::<i32, BTreeSet<(u32, u32)>>::new();
+    for &(tick, restart) in restarts {
+        if (1..=crate::poserecipe::FRESH_TIME_MAX).contains(&restart.now) {
+            starts.entry(tick).or_default().insert((restart.clip, restart.now));
+        }
+    }
+    let shots = shots.iter().filter(|shot| shot.entity_index == entity);
+    let mut scores = BTreeMap::new();
+    for shot in shots.clone() {
+        if let Some(candidates) = starts.get(&shot.tick) {
+            for &signature in candidates {
+                *scores.entry((shot.item_def_index, signature)).or_insert(0usize) += 1;
+            }
+        }
+    }
+    let mut overlays = BTreeMap::new();
+    for shot in shots {
+        let mut best = (false, 0);
+        let mut selected = None;
+        for (&tick, candidates) in starts.range(shot.tick.saturating_sub(2)..=shot.tick.saturating_add(2)) {
+            for &signature in candidates {
+                let Some(&count) = scores.get(&(shot.item_def_index, signature)) else { continue };
+                // A shifted restart needs corroboration from an exact match elsewhere.
+                let score = (tick == shot.tick, count);
+                if score > best {
+                    best = score;
+                    selected = Some(signature.0);
+                } else if score == best && selected != Some(signature.0) {
+                    selected = None;
+                }
+            }
+        }
+        if let Some(clip) = selected {
+            overlays.insert(shot.tick, clip);
+        }
+    }
+    overlays
 }
 
 pub(crate) fn near_shot(firing: &BTreeSet<i32>, tick: i32) -> bool {
@@ -125,16 +151,33 @@ pub(crate) fn near_shot(firing: &BTreeSet<i32>, tick: i32) -> bool {
 /// including the last tick when there is no following write to flush it.
 pub(crate) fn pose_restarts(
     writes: &[crate::boundary::FieldWrite],
-) -> (usize, Vec<(i32, crate::poserecipe::Restart)>) {
+) -> (Vec<i32>, Vec<(i32, crate::poserecipe::Restart)>) {
     let mut tracker = crate::poserecipe::PoseTracker::default();
-    let mut decoded = 0;
+    let dynamic = writes.iter().find_map(|write| {
+        (write.name.rsplit('.').next() == Some("m_SerializePoseRecipeAG2Dynamic"))
+            .then(|| write.path.split_last().map(|(_, prefix)| prefix)).flatten()
+    });
+    let mut lifetime = None;
+    let mut decoded = Vec::new();
     let mut restarts = Vec::new();
     for group in writes.chunk_by(|a, b| a.tick == b.tick) {
         for write in group {
-            apply_pose_write(&mut tracker, write);
+            let current = (write.class_id, write.serial);
+            if lifetime.replace(current) != Some(current) {
+                tracker = Default::default();
+            }
+            if Some(write.path.as_slice()) == dynamic && write.name == "<vector length>" {
+                if let Some(size) = write.value.strip_prefix("U32(").and_then(|s| s.strip_suffix(')'))
+                    .and_then(|s| s.parse().ok())
+                {
+                    tracker.truncate_payload(size);
+                }
+            } else {
+                apply_pose_write(&mut tracker, write);
+            }
         }
         if let Some(found) = tracker.step() {
-            decoded += 1;
+            decoded.push(group[0].tick);
             restarts.extend(found.into_iter().map(|restart| (group[0].tick, restart)));
         }
     }
@@ -1140,4 +1183,28 @@ pub fn ray_offset(origin: [f32; 3], direction: [f32; 3], point: [f32; 3]) -> Opt
         + (point[2] - closest[2]).powi(2))
     .sqrt();
     Some((offset, along))
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use crate::poserecipe::Restart;
+
+    #[test]
+    fn select_consistent_phase_per_item_and_abstain_on_ambiguous_layers() {
+        let shot = |tick, item_def_index| Shot {
+            tick, item_def_index, entity_index: 2, frame: 0, player_handle: 2, weapon_id: 1,
+            origin: None, angles: None, inaccuracy: 0.0, spread: 0.0, ent_origin: None,
+        };
+        let restart = |tick, clip, now| (tick, Restart { clip, now, was: None, time_at: 42 });
+        let shots = [shot(1, 4), shot(9, 4), shot(20, 4), shot(30, 5)];
+        let restarts = [
+            restart(1, 17, 1200), restart(1, 2, 43), restart(9, 17, 1200),
+            restart(9, 8, 0), restart(9, 3, 31000), restart(19, 17, 1200),
+            restart(30, 17, 1200), restart(30, 18, 600),
+        ];
+        assert_eq!(attack_overlays(2, &shots, &restarts),
+            BTreeMap::from([(1, 17), (9, 17), (20, 17)]));
+        assert!(attack_overlays(3, &shots, &restarts).is_empty());
+    }
 }

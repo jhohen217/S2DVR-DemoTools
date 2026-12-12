@@ -593,7 +593,7 @@ impl Restart {
 
 /// How far into a clip a freshly added sampler may be and still count as one just starting. An
 /// overlay that appears already part-played is something continuing, not a shot being fired.
-const FRESH_TIME_MAX: u32 = 8192;
+pub(crate) const FRESH_TIME_MAX: u32 = 8192;
 
 /// Follows one entity's recipe across ticks and reports when an overlay restarts.
 #[derive(Default)]
@@ -623,6 +623,11 @@ impl PoseTracker {
             self.payload.resize(index + 1, 0);
         }
         self.payload[index] = value;
+    }
+
+    /// A vector shrink discards old bytes. Growth must wait for new writes.
+    pub(crate) fn truncate_payload(&mut self, len: usize) {
+        self.payload.truncate(len);
     }
 
     pub fn payload(&self) -> &[u8] {

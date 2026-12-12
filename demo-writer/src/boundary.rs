@@ -938,14 +938,6 @@ struct Entity {
 /// is not valid UTF-8 — fine for names, destructive for a field that is not text at all. The bits
 /// are already captured verbatim for re-encoding, so the bytes are recovered from those instead:
 /// a binary block is a varint length followed by that many bytes.
-/// The bytes behind a census value rendered as `Bytes(<hex>)`.
-///
-/// How far from a discharge a restart may land and still be the shot's own animation. The overlay
-/// is retriggered as the shot is fired, and entity updates and discharges do not always share a
-/// tick exactly.
-/// How far off the wanted yaw a recorded direction may be and still be considered, so that one
-/// continuous in pitch can be preferred instead. At a turn a second this is under a tick's worth of
-/// rotation, and a wider choice of candidates is what keeps the pitch from jumping.
 /// Attribute definition of the first sticker slot's id. Each slot takes four definitions — id,
 /// wear, scale, rotation — so slot n's id is this plus four n.
 const STICKER_SLOT_BASE: u32 = 113;
@@ -3601,12 +3593,12 @@ pub struct EntityEdit {
     /// mask to confine it to, if any. Unlike every other pose edit this adds tasks rather than
     /// changing values, so it is the one that needs the topology rewritten.
     pub append_clip: BTreeMap<i32, (u32, u32, Option<u32>)>,
-    /// The attack overlay clip to hold still, per entity.
+    /// The attack overlay to hold still, keyed by entity and source shot tick.
     ///
     /// Rewriting only the tick an overlay restarts does not stop it: the next update carries the
     /// animation playing on from where it restarted, so the restart is merely moved. The clip is
     /// therefore pinned to its end for as long as the player is firing.
-    pub overlay_clip: BTreeMap<i32, BTreeSet<u32>>,
+    pub overlay_clip: BTreeMap<i32, BTreeMap<i32, u32>>,
     /// Entity class IDs whose creates/updates/deletes should be stripped from `svc_PacketEntities`.
     pub drop_class_ids: ahash::AHashSet<u32>,
     /// Ticks on which `drop_class_ids` entities appear in `svc_PacketEntities`.
@@ -4732,6 +4724,7 @@ pub struct EntityEditor<'a> {
     /// is the pattern for that value anywhere. A value never yet observed is left alone rather
     /// than guessed at.
     byte_bits: BTreeMap<u8, Bits>,
+    overlays: BTreeMap<i32, OverlayState>,
     weapon_timing_previous: Option<Vec<u8>>,
     weapon_timing_switch_seen: bool,
     static_audit_ids: Option<BTreeSet<i32>>,
@@ -4781,8 +4774,24 @@ fn pure_meta_remove(meta: &mut [Option<(u32, u32)>], id: i32) {
     }
 }
 
+/// Sparse deltas can omit bytes that straddle a sampler time. Only reuse
+/// paths observed on this entity lifetime with a proven unsigned decoder.
+#[derive(Default)]
+struct OverlayState {
+    paths: BTreeMap<usize, SmallPath>,
+    original: BTreeMap<usize, u8>,
+}
+
+fn put_field(fields: &mut Vec<(Vec<i32>, Bits)>, path: Vec<i32>, bits: Bits) {
+    match fields.binary_search_by(|(key, _)| key.cmp(&path)) {
+        Ok(i) => fields[i].1 = bits,
+        Err(i) => fields.insert(i, (path, bits)),
+    }
+}
+
 /// One pose-relevant field seen while walking an entity update.
 enum PoseWrite {
+    Length(usize),
     Topology { slot: u32, blob: Vec<u8> },
     Byte { index: usize, value: u8 },
     Active { slot: u32 },
@@ -4964,6 +4973,7 @@ impl<'a> EntityEditor<'a> {
             spin_path: None,
             spin_body_path: None,
             byte_bits: BTreeMap::new(),
+            overlays: BTreeMap::new(),
             weapon_timing_previous: None,
             weapon_timing_switch_seen: false,
             static_audit_ids,
@@ -5577,31 +5587,25 @@ impl<'a> EntityEditor<'a> {
     }
 
     /// Walk one entity packet, dropping the edited fields and re-encoding what remains.
-    /// Hold a weapon's attack overlay still for one entity update.
-    ///
-    /// The overlay is found rather than named, because its clip differs per weapon: it is the
-    /// sampler whose normalised time runs *backwards*, which only happens when the animation is
-    /// retriggered. Holding it means writing that time back to what it was a tick ago, so the
-    /// overlay carries on playing out instead of starting over.
-    ///
-    /// Only bytes this update already carried are rewritten. A byte the update did not mention
-    /// cannot be reached without adding a field to the delta, and one it did mention is exactly
-    /// the one that moved.
-    /// Returns the entries of `kept` to replace, so the caller can apply them to the update and
-    /// to the accumulated state together. The entity itself is not borrowed here: it is already
-    /// held mutably by the walk this is called from.
-    fn freeze_overlay(
+    /// Apply sparse source writes before any requested aim or clip changes.
+    fn update_pose(
         &mut self,
         id: i32,
         tick: i32,
         pose: &[(usize, PoseWrite)],
     ) -> Result<Vec<(usize, Bits)>> {
         let tracker = self.poses.entry(id).or_default();
+        if let Some(state) = self.overlays.get(&id) {
+            for (&index, &value) in &state.original {
+                tracker.set_byte(index, value);
+            }
+        }
         for (_, write) in pose {
             match write {
                 PoseWrite::Topology { slot, blob } => tracker.set_topology(*slot, blob.clone()),
                 PoseWrite::Byte { index, value } => tracker.set_byte(*index, *value),
                 PoseWrite::Active { slot } => tracker.set_active(*slot),
+                PoseWrite::Length(size) => tracker.truncate_payload(*size),
             }
         }
         // Always accumulate sparse writes, even when no sampler can be changed.
@@ -5609,47 +5613,15 @@ impl<'a> EntityEditor<'a> {
             return Ok(Vec::new());
         }
         let swaps = self.edit.swap_clips.get(&id);
-        // Only this player's own attack overlay is touched. Every looping animation restarts, and
-        // holding them all would lock the player's legs as surely as it stops the gun.
         let sweeping = matches!(self.edit.aim_sweep, Some((swept, _)) if swept == id)
             || matches!(self.edit.aim_hold, Some((held, _, _)) if held == id)
             || matches!(self.edit.aim_offset, Some((nudged, _, _)) if nudged == id)
             || matches!(self.edit.aim_weights, Some((weighted, _)) if weighted == id)
             || matches!(self.edit.aim_mode, Some((moded, _)) if moded == id);
-        let overlay = self.edit.overlay_clip.get(&id);
-        let firing = overlay.is_some()
-            && self.edit.pulse_ticks
-                .range(tick.saturating_sub(OVERLAY_SHOT_SLACK)..=tick.saturating_add(OVERLAY_HOLD_AFTER))
-                .next()
-                .is_some();
-        let swapping = swaps.is_some_and(|clips| !clips.is_empty());
-        if !firing && !swapping && !sweeping {
+        if !swaps.is_some_and(|clips| !clips.is_empty()) && !sweeping {
             return Ok(Vec::new());
         }
         let found = tracker.samplers().unwrap_or_default();
-        // Pin the overlay to the end of its clip on every firing tick, not merely where it
-        // restarts. An animation held at its last frame has nothing left to show.
-        // The overlay is pinned only while firing; a clip substitution applies whenever the clip
-        // is on screen, which is most of the time and nowhere near a shot.
-        let restarts: Vec<crate::poserecipe::Restart> = if firing {
-            found
-                .iter()
-                .filter(|s| overlay.is_some_and(|clips| clips.contains(&s.clip)) && s.time != OVERLAY_HELD_TIME)
-                .map(|s| crate::poserecipe::Restart {
-                    clip: s.clip,
-                    was: Some(OVERLAY_HELD_TIME),
-                    now: s.time,
-                    time_at: s.time_at,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // The aim sweep applies on every tick, not only where an overlay restarts — it is a
-        // continuous steer rather than a reaction to a shot.
-        if restarts.is_empty() && !swapping && !sweeping {
-            return Ok(Vec::new());
-        }
         let mut patches: Vec<(usize, Bits)> = Vec::new();
 
         // Where each payload byte index was written in this update, so a rewrite lands on the
@@ -5959,50 +5931,6 @@ impl<'a> EntityEditor<'a> {
             self.stats.clips_swapped += 1;
         }
 
-        for restart in &restarts {
-            // A rewind goes back to the time it held; an overlay that was just added to the recipe
-            // has no earlier time, so it is written as already finished instead. Either way the
-            // animation has nothing left to play.
-            let was = match restart.was {
-                Some(was) => was,
-                None => u16::MAX as u32,
-            };
-            let touched = crate::poserecipe::time_bytes(restart.time_at);
-            let mut patched = payload.clone();
-            if crate::poserecipe::write_time(&mut patched, restart.time_at, was).is_err() {
-                self.stats.overlays_missed += 1;
-                continue;
-            }
-            // Every byte that has to change must be one this update carried, and its new value
-            // must be one already seen encoded. Otherwise leave the restart alone rather than
-            // emit something unverifiable.
-            let reachable = touched.clone().all(|index| {
-                patched.get(index) == payload.get(index)
-                    || (written.contains_key(&index)
-                        && patched
-                            .get(index)
-                            .is_some_and(|value| self.byte_bits.contains_key(value)))
-            });
-            if !reachable {
-                self.stats.overlays_missed += 1;
-                continue;
-            }
-            for index in touched {
-                if patched.get(index) == payload.get(index) {
-                    continue;
-                }
-                let (Some(&at), Some(&value)) = (written.get(&index), patched.get(index)) else {
-                    continue;
-                };
-                let Some(bits) = self.byte_bits.get(&value) else {
-                    continue;
-                };
-                patches.push((at, bits.clone()));
-            }
-            payload = patched;
-            self.stats.overlays_frozen += 1;
-        }
-
         // The tracker must believe what the client will now believe, or the next tick compares
         // against a state that was never sent.
         let tracker = self.poses.entry(id).or_default();
@@ -6010,6 +5938,68 @@ impl<'a> EntityEditor<'a> {
             tracker.set_byte(index, *value);
         }
         Ok(patches)
+    }
+
+    /// Rebuild from unpinned bytes each tick so that a new slot never
+    /// inherits the previous sampler's clock.
+    fn pin_overlays(
+        &mut self,
+        id: i32,
+        tick: i32,
+        kept: &mut Vec<(Vec<i32>, Bits)>,
+    ) -> Result<()> {
+        let Some(shots) = self.edit.overlay_clip.get(&id) else { return Ok(()) };
+        let Some(state) = self.overlays.get_mut(&id) else { return Ok(()) };
+        let active = || shots.range(
+            tick.saturating_sub(OVERLAY_HOLD_AFTER)..=tick.saturating_add(OVERLAY_SHOT_SLACK)
+        );
+        let firing = (self.edit.from_tick..=self.edit.to_tick).contains(&tick)
+            && active().next().is_some();
+        if !firing && state.original.is_empty() {
+            return Ok(());
+        }
+
+        let entity = self.state.entities.get_mut(&id).context("missing overlay entity")?;
+        let tracker = self.poses.get_mut(&id).context("missing pose tracker")?;
+        let original = tracker.payload();
+        let mut desired = original.to_vec();
+        let mut changed = std::mem::take(&mut state.original);
+        changed.retain(|&i, _| i < original.len());
+        if firing {
+            for sampler in tracker.samplers().unwrap_or_default() {
+                if sampler.time == OVERLAY_HELD_TIME || !active().any(|(_, &clip)| clip == sampler.clip) {
+                    continue;
+                }
+                let touched = crate::poserecipe::time_bytes(sampler.time_at);
+                // Refuse a partial time write, including paths removed by a vector shrink.
+                if !touched.clone().all(|i| state.paths.get(&i).is_some_and(|p| entity.values.contains_key(p))) {
+                    self.stats.overlays_missed += 1;
+                    continue;
+                }
+                crate::poserecipe::write_time(&mut desired, sampler.time_at, OVERLAY_HELD_TIME)?;
+                self.stats.overlays_frozen += 1;
+                for i in touched {
+                    if desired[i] != original[i] {
+                        state.original.insert(i, original[i]);
+                        changed.insert(i, original[i]);
+                    }
+                }
+            }
+        }
+        for &index in changed.keys() {
+            let Some(&path) = state.paths.get(&index) else { continue };
+            let Some(current) = entity.values.get_mut(&path) else { continue };
+            let bits = encode_varint(u32::from(desired[index]));
+            if *current != bits {
+                *current = bits.clone();
+                put_field(kept, path.to_vec(), bits);
+                self.substituted = true;
+            }
+        }
+        for &index in state.original.keys() {
+            tracker.set_byte(index, desired[index]);
+        }
+        Ok(())
     }
 
     /// Append a sampled clip and a blend onto the active slot's recipe, as new field writes.
@@ -7014,6 +7004,10 @@ impl<'a> EntityEditor<'a> {
                 fields: Vec::new(),
                 raw_fields: None,
             };
+            if command != 0 && self.edit.overlay_clip.contains_key(&id) {
+                self.overlays.remove(&id);
+                self.poses.remove(&id);
+            }
             if command & 1 != 0 {
                 entries.push(entry);
                 self.state.entities.remove(&id);
@@ -7386,6 +7380,10 @@ impl<'a> EntityEditor<'a> {
                 }
                 if freezing {
                     let note = match (bare, &value) {
+                        ("<vector length>", Variant::U32(size)) if matches!(field,
+                            Field::Vector(v) if field_name_ref(&v.field_enum).rsplit('.').next()
+                                == Some("m_SerializePoseRecipeAG2Dynamic")
+                        ) => Some(PoseWrite::Length(*size as usize)),
                         ("m_topology", _) => binary_block(&bits).and_then(|blob| {
                             key.get(2).map(|slot| PoseWrite::Topology {
                                 slot: *slot as u32,
@@ -7406,7 +7404,13 @@ impl<'a> EntityEditor<'a> {
                         _ => None,
                     };
                     if let Some(note) = note {
-                        if let PoseWrite::Byte { value, .. } = &note {
+                        if let PoseWrite::Byte { value, index } = &note {
+                            if *index < crate::poserecipe::PAYLOAD_BYTES
+                                && self.edit.overlay_clip.contains_key(&id)
+                                && matches!(get_decoder_from_field(field)?, Decoder::UnsignedDecoder | Decoder::BaseDecoder)
+                            {
+                                self.overlays.entry(id).or_default().paths.insert(*index, SmallPath::from_fp(fp));
+                            }
                             if encode_varint(*value as u32) == bits {
                                 self.stats.byte_encoding_varint += 1;
                             } else {
@@ -7421,8 +7425,10 @@ impl<'a> EntityEditor<'a> {
                 kept.push((key, bits));
             }
 
-            if freezing && !pose.is_empty() {
-                for (at, bits) in self.freeze_overlay(id, tick, &pose)? {
+            if freezing
+                && (!pose.is_empty() || self.overlays.get(&id).is_some_and(|s| !s.original.is_empty()))
+            {
+                for (at, bits) in self.update_pose(id, tick, &pose)? {
                     self.substituted = true;
                     kept[at].1 = bits.clone();
                     let entity = self
@@ -7432,6 +7438,7 @@ impl<'a> EntityEditor<'a> {
                         .context("update before entity create")?;
                     entity.values.insert(SmallPath::from_slice(&kept[at].0), bits);
                 }
+                self.pin_overlays(id, tick, &mut kept)?;
             }
 
             // A topology the game itself sent replaces our recorded original, so a real animation
@@ -7452,23 +7459,7 @@ impl<'a> EntityEditor<'a> {
                     if let Some(entity) = self.state.entities.get_mut(&id) {
                         entity.values.insert(SmallPath::from_slice(&path), bits.clone());
                     }
-                    // A path already present is replaced in place; only a genuinely new one is
-                    // added, or the update would carry the same field twice.
-                    //
-                    // A new one is *inserted in order*, not appended. Field paths are encoded as
-                    // deltas from the previous path, so a list that is not ascending encodes to
-                    // something the reader decodes as different paths entirely — which is exactly
-                    // what happened when these were pushed onto the end: 916 writes were emitted
-                    // and not one of them could be read back.
-                    if let Some(slot) = kept.iter_mut().find(|(key, _)| *key == path) {
-                        slot.1 = bits;
-                    } else {
-                        let at = kept
-                            .iter()
-                            .position(|(key, _)| *key > path)
-                            .unwrap_or(kept.len());
-                        kept.insert(at, (path, bits));
-                    }
+                    put_field(&mut kept, path, bits);
                 }
             }
 
@@ -8745,9 +8736,71 @@ mod tests {
             }
         }
         let (decoded, restarts) = crate::suppress::pose_restarts(&writes);
-        assert_eq!(decoded, 2);
+        assert_eq!(decoded, [1, 2]);
         assert_eq!(restarts.len(), 1);
         assert_eq!((restarts[0].0, restarts[0].1.clip, restarts[0].1.was), (2, 17, Some(300)));
+    }
+
+    #[test]
+    fn sparse_overlay_holds_only_time_bits_then_restores_the_latest_source() {
+        use crate::poserecipe::{append_sample_payload, encode_topology, Task, Topology};
+
+        let builder = BoundaryBuilder {
+            classes: vec![], qf: QfMapper { idx: 0, map: Default::default() },
+            huf: &[], stateful: Vec::new(), checkpoints: BTreeMap::new(),
+        };
+        let mut editor = EntityEditor::new(&builder, EntityEdit {
+            overlay_clip: BTreeMap::from([(2, BTreeMap::from([(100, 17)]))]),
+            from_tick: 0, to_tick: 150, ..Default::default()
+        });
+        editor.seed_entities(&[(2, 0, 1)]);
+        let tracker = editor.poses.entry(2).or_default();
+        tracker.set_topology(0, encode_topology(&Topology {
+            count_bits: 1, tasks: vec![Task { type_id: 1, deps: vec![] }],
+        }).unwrap());
+        tracker.set_active(0);
+        let mut source = [0xa5; 8];
+        append_sample_payload(&mut source, 32, 17, 1).unwrap();
+        let path = |i: usize| SmallPath::from_slice(&[9, 33, i as i32]);
+        for (i, &value) in source.iter().enumerate() {
+            tracker.set_byte(i, value);
+            editor.overlays.entry(2).or_default().paths.insert(i, path(i));
+            editor.state.entities.get_mut(&2).unwrap().values.insert(path(i), encode_varint(value.into()));
+        }
+        let mut fields = Vec::new();
+        editor.pin_overlays(2, 97, &mut fields).unwrap();
+        assert!(fields.is_empty());
+
+        // One missing path prevents the entire unaligned time rewrite.
+        editor.overlays.get_mut(&2).unwrap().paths.remove(&6);
+        editor.pin_overlays(2, 98, &mut fields).unwrap();
+        assert!(fields.is_empty());
+        assert_eq!(editor.stats.overlays_missed, 1);
+        editor.overlays.get_mut(&2).unwrap().paths.insert(6, path(6));
+
+        fields.push((path(6).to_vec(), encode_varint(0)));
+        editor.pin_overlays(2, 98, &mut fields).unwrap();
+        assert_eq!(fields.iter().map(|(p, _)| p[2]).collect::<Vec<_>>(), [5, 6, 7]);
+        let mut pinned = source;
+        append_sample_payload(&mut pinned, 32, 17, 65535).unwrap();
+        assert_eq!(editor.poses[&2].payload(), pinned);
+
+        // A later sparse update replaces a single byte of the hidden clock.
+        source[6] = 23;
+        fields.clear();
+        editor.update_pose(2, 124, &[(0, PoseWrite::Byte { index: 6, value: 23 })]).unwrap();
+        editor.state.entities.get_mut(&2).unwrap().values.insert(path(6), encode_varint(23));
+        editor.pin_overlays(2, 124, &mut fields).unwrap();
+        assert_eq!(editor.poses[&2].payload(), pinned);
+        assert_eq!(fields.len(), 1);
+        fields.clear();
+        editor.update_pose(2, 125, &[]).unwrap();
+        editor.pin_overlays(2, 125, &mut fields).unwrap();
+        assert_eq!(editor.poses[&2].payload(), source);
+        assert_eq!(fields.len(), 3);
+        for (key, bits) in fields {
+            assert!(bits == encode_varint(source[key[2] as usize].into()));
+        }
     }
 
     #[test]
