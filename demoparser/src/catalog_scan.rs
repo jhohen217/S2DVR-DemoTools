@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn folder_cache_does_not_skip_a_changed_source() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = config::AppConfig::load_from_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("config.ini")).unwrap();
+        let mut config = config::AppConfig::load_from_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("config.ini.example")).unwrap();
         config.paths.parser_output = dir.path().join("ANOMALOUS");
         config.parser.process_tick_data = false;
         config.parser.trim_collection_rounds = false;
@@ -272,7 +272,7 @@ mod tests {
     fn incremental_scan_checks_trim_assets_and_incomplete_catalogs() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = config::AppConfig::load_from_file(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("config.ini"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("config.ini.example"),
         )
         .unwrap();
         config.paths.parser_output = dir.path().join("catalog");
