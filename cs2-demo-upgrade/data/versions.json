@@ -1,0 +1,30 @@
+{
+  "pre14089": {
+    "patchVersion": "1.40.8.8",
+    "patchNumber": 14088,
+    "clientVersion": "2000568",
+    "sourceRevision": "9904229",
+    "versionDate": "Jul 16 2025"
+  },
+  "phase2": {
+    "patchVersion": "1.41.2.9",
+    "patchNumber": 14129,
+    "clientVersion": "2000704",
+    "sourceRevision": "10371793",
+    "versionDate": "Jan 16 2026"
+  },
+  "preAg2": {
+    "patchVersion": "1.41.4.1",
+    "patchNumber": 14141,
+    "clientVersion": "2000777",
+    "sourceRevision": "10575829",
+    "versionDate": "Apr 02 2026"
+  },
+  "ag2": {
+    "patchVersion": "1.41.5.5",
+    "patchNumber": 14155,
+    "clientVersion": "2000804",
+    "sourceRevision": "10613184",
+    "versionDate": "Apr 24 2026"
+  }
+}

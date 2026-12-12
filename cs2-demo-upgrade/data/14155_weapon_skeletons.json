@@ -1,0 +1,637 @@
+{
+  "animation/skeletons/weapons/ak47.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "cliprelease",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/aug.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/awp.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "clip",
+    "econ",
+    "muzzle",
+    "rail",
+    "bolt_action",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/bizon.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/c4.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "detonator_switch",
+    "econ",
+    "switch_cover"
+  ],
+  "animation/skeletons/weapons/cz75a.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "hammer",
+    "magazine",
+    "magazine2",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/deagle.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "clip",
+    "econ",
+    "hammer",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/decoy.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "handle",
+    "pin",
+    "ring"
+  ],
+  "animation/skeletons/weapons/elite.vnmskel": [
+    "weapon",
+    "eholster",
+    "weapon_hand_l",
+    "weapon_l",
+    "econ_l",
+    "hammer_l",
+    "magazine_l",
+    "muzzle_l",
+    "slide_l",
+    "trigger_l",
+    "weapon_hand_r",
+    "weapon_r",
+    "econ",
+    "hammer_r",
+    "magazine_r",
+    "muzzle_r",
+    "slide_r",
+    "trigger_r"
+  ],
+  "animation/skeletons/weapons/famas.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "econ",
+    "magazine",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/fiveseven.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "magazine",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/flashbang.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "handle",
+    "pin",
+    "ring"
+  ],
+  "animation/skeletons/weapons/g3sg1.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "charging_handle",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger",
+    "bolt_no_rotation",
+    "bolt_legacy"
+  ],
+  "animation/skeletons/weapons/galil.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "econ",
+    "magazine",
+    "muzzle",
+    "plate",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/glock18.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "magazine",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/healthshot.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "button",
+    "cap",
+    "econ",
+    "needle_enclosure",
+    "wing1",
+    "wing2"
+  ],
+  "animation/skeletons/weapons/hegrenade.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "handle",
+    "pin",
+    "ring"
+  ],
+  "animation/skeletons/weapons/hkp2000.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "clip",
+    "econ",
+    "hammer",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/incendiary.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "handle",
+    "pin",
+    "ring"
+  ],
+  "animation/skeletons/weapons/knife_bayonet.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_bowie.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_butterfly.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "front",
+    "blade",
+    "rear",
+    "lock"
+  ],
+  "animation/skeletons/weapons/knife_canis.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_cord.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_css.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_default_ct.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_default_t.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_falchion.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "blade",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_flip.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "blade",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_gut.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_karambit.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_kukri.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_m9.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_navaja.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "blade",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_outdoor.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "blade",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_push.vnmskel": [
+    "weapon",
+    "weapon_hand_l",
+    "weapon_l",
+    "econ_l",
+    "weapon_hand_r",
+    "weapon_r",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_skeleton.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_stiletto.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "blade",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_tactical.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_talon.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/knife_ursus.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ"
+  ],
+  "animation/skeletons/weapons/m249.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "ammobox",
+    "bullet16",
+    "bullet_scaffold16",
+    "bullet15",
+    "bullet_scaffold15",
+    "bullet14",
+    "bullet_scaffold14",
+    "bullet13",
+    "bullet_scaffold13",
+    "bullet12",
+    "bullet_scaffold12",
+    "bullet11",
+    "bullet_scaffold11",
+    "bullet10",
+    "bullet_scaffold10",
+    "bullet09",
+    "bullet_scaffold09",
+    "bullet08",
+    "bullet_scaffold08",
+    "bullet07",
+    "bullet_scaffold07",
+    "bullet06",
+    "bullet_scaffold06",
+    "bullet05",
+    "bullet_scaffold05",
+    "bullet04",
+    "bullet_scaffold04",
+    "bullet03",
+    "bullet_scaffold03",
+    "bullet02",
+    "bullet_scaffold02",
+    "bullet01",
+    "chargehandle",
+    "econ",
+    "muzzle",
+    "tophinge",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/m4a1_silencer.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "muzzle2",
+    "silencer",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/m4a4.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/mac10.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "strap1",
+    "strap2_hd",
+    "strap3_hd",
+    "strap4_hd",
+    "strap5_hd",
+    "strap6_hd",
+    "strap7_hd",
+    "strap8_hd",
+    "strap1_hd",
+    "strap2",
+    "strap3",
+    "strap4",
+    "strap5",
+    "strap6",
+    "strap7",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/mag7.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "magazine",
+    "muzzle",
+    "pump",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/molotov.vnmskel": [
+    "weapon",
+    "weapon_hand_r",
+    "molotov",
+    "weapon_hand_r_orig",
+    "econ",
+    "weapon_hand_l",
+    "lighter",
+    "lighter_flame",
+    "lighter_hinge",
+    "lighter_lever"
+  ],
+  "animation/skeletons/weapons/mp5sd.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "econ",
+    "mag",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/mp7.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/mp9.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "chargehandle",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/negev.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "ammobox",
+    "bullet17",
+    "bullet_scaffold17",
+    "bullet16",
+    "bullet_scaffold16",
+    "bullet15",
+    "bullet_scaffold15",
+    "bullet14",
+    "bullet_scaffold14",
+    "bullet13",
+    "bullet_scaffold13",
+    "bullet12",
+    "bullet_scaffold12",
+    "bullet11",
+    "bullet_scaffold11",
+    "bullet10",
+    "bullet_scaffold10",
+    "bullet09",
+    "bullet_scaffold09",
+    "bullet08",
+    "bullet_scaffold08",
+    "bullet07",
+    "bullet_scaffold07",
+    "bullet06",
+    "bullet_scaffold06",
+    "bullet05",
+    "bullet_scaffold05",
+    "bullet04",
+    "bullet_scaffold04",
+    "bullet03",
+    "bullet_scaffold03",
+    "bullet02",
+    "bullet_scaffold02",
+    "bullet01",
+    "chargehandle",
+    "econ",
+    "muzzle",
+    "tophinge",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/nova.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "flash",
+    "loader",
+    "muzzle",
+    "pump",
+    "shell",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/p250.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "hammer",
+    "magazine",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/p90.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "chargehandle",
+    "clip",
+    "econ",
+    "muzzle",
+    "release",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/revolver.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "crane",
+    "cylbullet1",
+    "cylbullet2",
+    "cylbullet3",
+    "cylbullet4",
+    "cylbullet5",
+    "cylbullet6",
+    "cylbullet7",
+    "cylbullet8",
+    "cylinder",
+    "ejector",
+    "econ",
+    "hammer",
+    "loader_handle",
+    "loader_holder",
+    "muzzle",
+    "release",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/sawedoff.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "muzzle",
+    "pump",
+    "shell",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/scar20.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/sg556.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "chamber",
+    "clip",
+    "econ",
+    "muzzle",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/smokegrenade.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "handle",
+    "pin",
+    "ring"
+  ],
+  "animation/skeletons/weapons/ssg08.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "clip",
+    "econ",
+    "muzzle",
+    "slide",
+    "bolt",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/taser.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "taser_chargemeter",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/tec9.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "clip",
+    "econ",
+    "muzzle",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/ump45.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "bolt",
+    "clip",
+    "econ",
+    "flash",
+    "muzzle",
+    "release",
+    "shelleject",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/usp_silencer.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "clip",
+    "econ",
+    "hammer",
+    "muzzle",
+    "muzzle2",
+    "silencer",
+    "slide",
+    "trigger"
+  ],
+  "animation/skeletons/weapons/xm1014.vnmskel": [
+    "weapon",
+    "weapon_offset",
+    "econ",
+    "loader",
+    "muzzle",
+    "shell1",
+    "shell2",
+    "shell3",
+    "shell4"
+  ]
+}

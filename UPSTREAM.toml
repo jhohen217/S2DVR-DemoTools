@@ -1,0 +1,39 @@
+# Import baselines for the standalone tools. Both forks are retained for upstream work.
+
+[demoparser_upstream]
+repository = "https://github.com/LaihoE/demoparser.git"
+branch = "main"
+license = "MIT"
+base_commit = "39942c76b96c02ae714406527a058d81bdb30733"
+local_paths = ["src/csgoproto", "src/parser", "demoparser"]
+license_file = "LICENSE-MIT.txt"
+
+[demoparser_fork]
+repository = "https://github.com/jhohen217/demoparser.git"
+branch = "pipeline-upgrades"
+imported_commit = "ff9e156fca420ed93c6c0165c7fa6f303d8b5cb0"
+local_additions = [
+  "DemoWriter light probe and local archive integrations",
+  "Demoparser batch eviction and collection ownership helpers",
+]
+
+[demoparser_cherry_picks]
+light_insertion_commit = "bdfd3cea25dfe3e0da5eb9aca3b583b5dc81e782"
+light_insertion_branch = "codex/parser-writer-essentials"
+windows_ci_duckdb_commit = "e03b72779f58eeeda7efda366f4ec11248aa6f35"
+windows_ci_duckdb_branch = "codex/windows-ci-build-fix"
+
+[cs2_demo_upgrade_upstream]
+repository = "https://github.com/ChetdeJong/cs2-demo-upgrade.git"
+tag = "v1.0.2"
+commit = "0224e04c3e3631e232bcbe640263fa0b2f23a403"
+scope = "Upstream engine and CLI with fork-specific streaming, verification and trim integration"
+license = "GPL-3.0-or-later"
+local_path = "cs2-demo-upgrade"
+license_file = "cs2-demo-upgrade/LICENSE"
+
+[cs2_demo_upgrade_fork]
+repository = "https://github.com/jhohen217/cs2-demo-upgrade.git"
+branch = "master"
+commit = "cdc141aa410ee792f34ba345661595352f643b71"
+note = "Shared DemoWriter library, 14155 conversion, byte-preserving modern passthrough, historical maps and inspection recovery for old 14201 conversions."

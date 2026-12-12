@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27272a"/>
+      <stop offset="100%" stop-color="#141417"/>
+    </linearGradient>
+    <mask id="hole">
+      <rect width="64" height="64" fill="#fff"/>
+      <circle cx="32" cy="32" r="7.5" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <g fill="#fff" mask="url(#hole)">
+    <circle cx="32" cy="32" r="15.5"/>
+    <rect x="28" y="10" width="8" height="44" rx="3"/>
+    <rect x="28" y="10" width="8" height="44" rx="3" transform="rotate(45 32 32)"/>
+    <rect x="28" y="10" width="8" height="44" rx="3" transform="rotate(90 32 32)"/>
+    <rect x="28" y="10" width="8" height="44" rx="3" transform="rotate(135 32 32)"/>
+  </g>
+</svg>

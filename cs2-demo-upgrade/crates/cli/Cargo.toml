@@ -1,0 +1,34 @@
+[package]
+name = "cs2-demo-upgrade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Upgrade and trim CS2 demos for protocol 14155"
+
+[[bin]]
+name = "VersionUpgrade"
+path = "src/main.rs"
+
+[features]
+bench-timings = ["cs2-demo-upgrade-core/bench-timings"]
+
+[dependencies]
+cs2-demo-upgrade-core = { workspace = true, features = ["pack-assets"] }
+demo-writer = { path = "../../../demo-writer" }
+anyhow.workspace = true
+clap.workspace = true
+memmap2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crc32fast = "1"
+rayon = "1.8"
+tempfile = "3.14"
+
+[target.'cfg(windows)'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[lints]
+workspace = true

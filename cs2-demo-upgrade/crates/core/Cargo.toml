@@ -1,0 +1,30 @@
+[package]
+name = "cs2-demo-upgrade-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["pack-assets"]
+# Embed data/*.json into the binary; off for tools that generate those files.
+pack-assets = ["dep:libm", "dep:rayon"]
+# Per-step wall-clock timing breakdown (zero overhead when disabled).
+bench-timings = []
+
+[dependencies]
+anyhow.workspace = true
+snap.workspace = true
+libm = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { version = "1.8", optional = true }
+
+[build-dependencies]
+anyhow.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+snap.workspace = true
+
+[lints]
+workspace = true

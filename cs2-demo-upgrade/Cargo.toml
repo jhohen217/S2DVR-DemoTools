@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/extract-ref", "crates/wasm"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.metadata.bundle]
+package = "cs2-demo-upgrade"
+
+[workspace.dependencies]
+cs2-demo-upgrade-core = { path = "crates/core", default-features = false }
+anyhow = "1.0"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+libm = "0.2"
+memmap2 = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+snap = "1.1"
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+option_option = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+strip = false

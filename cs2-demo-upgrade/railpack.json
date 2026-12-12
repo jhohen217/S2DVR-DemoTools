@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.railpack.com",
+  "provider": "node",
+  "packages": {
+    "bun": "1.4.5",
+    "rust": "1.100.1"
+  },
+  "buildAptPackages": [
+    "...",
+    "build-essential"
+  ],
+  "caches": {
+    "cargo-target": {
+      "directory": "target"
+    },
+    "cargo-registry": {
+      "directory": "/root/.cargo/registry"
+    }
+  },
+  "steps": {
+    "build": {
+      "caches": [
+        "...",
+        "cargo-target",
+        "cargo-registry"
+      ],
+      "commands": [
+        "cd web && bun install --frozen-lockfile",
+        "bun run build:wasm"
+      ]
+    }
+  },
+  "deploy": {
+    "startCommand": "cd web && bun run start"
+  }
+}

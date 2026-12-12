@@ -1,0 +1,15 @@
+name: DemoTools
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test and stage Windows tools
+        shell: pwsh
+        run: ./build.ps1 -Test -Package

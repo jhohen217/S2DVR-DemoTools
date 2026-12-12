@@ -1,0 +1,636 @@
+{
+  "characters/models/ctm_diver/ctm_diver_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_diver/ctm_diver_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_diver/ctm_diver_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_variantd.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_variante.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_fbi/ctm_fbi_varianth.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_gendarmerie/ctm_gendarmerie_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_gendarmerie/ctm_gendarmerie_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_gendarmerie/ctm_gendarmerie_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_gendarmerie/ctm_gendarmerie_variantd.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_gendarmerie/ctm_gendarmerie_variante.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_heavy/ctm_heavy.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_sas/ctm_sas.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_sas/ctm_sas_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_sas/ctm_sas_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variante.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_varianti.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variantj.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variantk.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variantl.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variantm.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_st6/ctm_st6_variantn.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_variante.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_varianth.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_varianti.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_variantj.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/ctm_swat/ctm_swat_variantk.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson",
+    "defusekit_@0_#&defusekit_hidden",
+    "defusekit_@1_#&defusekit_visible"
+  ],
+  "characters/models/shared/arms/glove_bloodhound/glove_bloodhound_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_brokenfang/glove_brokenfang_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_cloth_collision/glove_cloth_collision.vmdl": [
+    "hide_helper_geo_@0_#&empty",
+    "hide_helper_geo_@1_#&helper_geo"
+  ],
+  "characters/models/shared/arms/glove_fingerless/glove_fingerless_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_fullfinger/glove_fullfinger_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_handwrap/glove_handwrap_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_hardknuckle/glove_hardknuckle_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_hydra/glove_hydra_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_motorcycle/glove_motorcycle_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_slick/glove_slick_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_specialist/glove_specialist_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/arms/glove_sporty/glove_sporty_ag2.vmdl": [
+    "first_or_third_person_@0_#&thirdperson_default",
+    "first_or_third_person_@1_#&firstperson_default"
+  ],
+  "characters/models/shared/particles/character_fxmodel_poser.vmdl": [
+    "team_@0",
+    "team_@1"
+  ],
+  "characters/models/tm_balkan/tm_balkan_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_balkan/tm_balkan_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_balkan/tm_balkan_varianth.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_balkan/tm_balkan_varianti.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_balkan/tm_balkan_variantj.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_balkan/tm_balkan_variantk.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_balkan/tm_balkan_variantl.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jumpsuit/tm_jumpsuit_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jumpsuit/tm_jumpsuit_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jumpsuit/tm_jumpsuit_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variantb2.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variantd.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variante.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_jungle_raider/tm_jungle_raider_variantf2.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantd.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variante.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_varianth.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_varianti.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantj.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_leet/tm_leet_variantk.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_varianta.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_variantb.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_variantc.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_variantd.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_variantf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_variantg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_varianth.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix/tm_phoenix_varianti.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_phoenix_heavy/tm_phoenix_heavy.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varf.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varf1.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varf2.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varf3.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varf4.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varf5.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varg.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varh.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_vari.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ],
+  "characters/models/tm_professional/tm_professional_varj.vmdl": [
+    "default_gloves_@0_#&visible",
+    "default_gloves_@1_#&hidden",
+    "body_@0_#&thirdperson",
+    "body_@1_#&firstperson"
+  ]
+}

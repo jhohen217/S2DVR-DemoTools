@@ -1,0 +1,25 @@
+{
+  "name": "cs2-demo-upgrade",
+  "author": "ChetdeJong",
+  "license": "GPL-3.0-or-later",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "bundle": "bun run scripts/bundle.ts",
+    "extract": "bun run scripts/extract-assets.ts",
+    "extract-demos": "bun run scripts/extract-assets-from-demos.ts",
+    "build:wasm": "bun run scripts/build-wasm.ts",
+    "typecheck": "bun check",
+    "format": "bun fmt \"./**/*.{ts,tsx}\" && cargo fmt",
+    "lint": "cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo clippy -p cs2-demo-upgrade-core --no-default-features -p extract-ref"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "fflate": "^0.8.3",
+    "keyvalues-tools": "^1.1.0"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  }
+}

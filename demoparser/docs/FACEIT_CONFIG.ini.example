@@ -1,0 +1,40 @@
+; Portable all-in-one config: copy as config.ini beside Demoparser.exe.
+; Fill the two credentials locally. Downloads API access must be granted by FACEIT.
+[FACEIT]
+DataApiKey =
+DownloadToken =
+DownloadDirectory = D:\
+Concurrency = 3
+
+[Paths]
+; Anomalous supplies its absolute LocalAppData output root when it launches the parser.
+; This relative root is only for standalone portable use.
+ParserOutput = ANOMALOUS
+unzip_dir =
+ram_unzip = false
+
+[Parser]
+process_tick_data = false
+PadTicks = 0
+SkipBuyTime = true
+TrackAllPlayers = true
+Aces = true
+Quads = true
+Triples = false
+Multi = true
+Singles = false
+Doubles = false
+TrimCollectionRounds = true
+DeleteSourceAfterTrim = true
+
+[Downloader]
+batch_size = 8
+
+[Batch]
+; Omit threads to automatically use the available cores.
+prefetch_depth = 1
+max_concurrent_files = 8
+max_retries = 3
+retry_delay = 1
+show_progress = true
+autoclose = true
