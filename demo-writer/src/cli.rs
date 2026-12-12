@@ -47,8 +47,17 @@ enum Command {
         #[arg(long, required_unless_present = "list", value_delimiter = ',')]
         tick: Vec<i32>,
         /// Maximum length before returning to idle. Recorded actions take precedence.
-        #[arg(long, default_value_t = 320)]
+        #[arg(long, default_value_t = 320, conflicts_with = "inspect_frames")]
         duration_ticks: i32,
+        /// Zero-based inspect frames, end exclusive. --tick marks the first visible frame.
+        #[arg(long, value_name = "START:END", requires = "fps", conflicts_with = "list")]
+        inspect_frames: Option<String>,
+        /// Frame rate of the inspect interval.
+        #[arg(long, requires = "inspect_frames")]
+        fps: Option<u32>,
+        /// Compress the opening into this many ticks. Omit for normal-speed pre-roll.
+        #[arg(long, requires = "inspect_frames")]
+        lead_in_ticks: Option<u32>,
         /// New .dem path. Existing files are never overwritten.
         #[arg(short, long, required_unless_present = "list")]
         output: Option<PathBuf>,
@@ -3007,7 +3016,7 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
     let cli = Cli::parse_from(args);
     match &cli.command {
         Command::Light(command) => light_cli::run(command),
-        Command::WeaponInspect { demo, entity, list, tick, duration_ticks, output } => {
+        Command::WeaponInspect { demo, entity, list, tick, duration_ticks, inspect_frames, fps, lead_in_ticks, output } => {
             let source = map_demo(demo)?;
             if *list {
                 return crate::weapon_inspect::list(&source, *entity);
@@ -3015,7 +3024,11 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
             let dest = output.as_deref().context("missing --output")?;
             anyhow::ensure!(!dest.try_exists()?, "output must be a new file");
             anyhow::ensure!(dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("dem")), "output must end in .dem");
-            let (bytes, report) = crate::weapon_inspect::insert(&source, *entity, tick, *duration_ticks)?;
+            let (bytes, report) = if let Some(bounds) = inspect_frames {
+                crate::weapon_inspect::insert_frames(&source, *entity, tick, bounds, fps.context("missing --fps")?, *lead_in_ticks)?
+            } else {
+                crate::weapon_inspect::insert(&source, *entity, tick, *duration_ticks)?
+            };
             let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             std::fs::create_dir_all(parent)?;
             let mut temp = tempfile::NamedTempFile::new_in(parent)?;

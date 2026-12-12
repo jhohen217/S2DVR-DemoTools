@@ -5,6 +5,7 @@ use crate::{suppress, ScheduledFieldWrite, ScheduledScalar, SmallPath};
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+const RATE: &str = "m_flWeaponActionPlaybackRate";
 const STATE: &str = "m_iWeaponGameplayAnimState";
 const TIME: &str = "m_flWeaponGameplayAnimStateTimestamp";
 const ACTIVE: &str = "m_hActiveWeapon";
@@ -33,6 +34,8 @@ pub struct Inspection {
     pub weapon_entity: i32,
     pub weapon_class: String,
     pub interrupted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Capture>,
 }
 
 struct Timeline {
@@ -61,7 +64,7 @@ fn timeline(demo: &[u8], pawn: i32) -> Result<Timeline> {
         -1,
         i32::MIN,
         i32::MAX,
-        Some(&[STATE, TIME, ACTIVE, LIFE]),
+        Some(&[STATE, TIME, ACTIVE, LIFE, RATE]),
     )?;
     let scan = suppress::scan_packets_clocks_events_shots(demo, &index, &[])?;
     let mut clock = BTreeMap::new();
@@ -273,11 +276,180 @@ fn plan(
             end,
             weapon_entity: w.entity,
             weapon_class: w.class.clone(),
+            capture: None,
             interrupted,
         });
         previous_end = Some(end);
     }
     Ok((writes, report))
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Capture {
+    pub start: i32,
+    pub end_exclusive: i32,
+    pub server_start: u32,
+    pub server_end_exclusive: u32,
+    pub lead_in_rate: f32,
+}
+
+#[derive(Debug, PartialEq)]
+struct FrameWindow {
+    offset: i32,
+    lead: i32,
+    visible: i32,
+}
+
+impl FrameWindow {
+    fn parse(bounds: &str, fps: u32, lead: Option<u32>) -> Result<Self> {
+        ensure!(fps > 0, "fps must be positive");
+        let (first, end) = bounds
+            .split_once(':')
+            .context("expected --inspect-frames START:END")?;
+        let first = first.parse::<u32>().context("invalid first frame")?;
+        let end = end.parse::<u32>().context("invalid exclusive end frame")?;
+        let ticks = |frame: u32| {
+            let fps = u64::from(fps);
+            i32::try_from((u64::from(frame) * 64 + fps / 2) / fps)
+                .context("frame outside demo tick range")
+        };
+        let offset = ticks(first)?;
+        let visible = ticks(end)? - offset;
+        ensure!(first == 0 || offset > 0, "first frame rounds to zero ticks");
+        ensure!(visible > 0, "frame window must span at least one demo tick");
+        let lead = lead.map(i32::try_from).transpose()?.unwrap_or(offset);
+        ensure!(
+            lead <= offset && (lead > 0 || offset == 0),
+            "lead-in must be 1..={offset} ticks for a nonzero offset, or zero at frame 0"
+        );
+        Ok(Self {
+            offset,
+            lead,
+            visible,
+        })
+    }
+
+    fn schedule(
+        &self,
+        timeline: &Timeline,
+        ticks: &[i32],
+    ) -> Result<(Vec<ScheduledFieldWrite>, Vec<Inspection>)> {
+        let starts = ticks
+            .iter()
+            .map(|&tick| {
+                ensure!(tick >= self.lead, "insufficient lead-in before tick {tick}");
+                Ok(tick - self.lead)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let duration = self.lead + self.visible;
+        let (writes, mut rows) = plan(timeline, &starts, duration)?;
+        for row in &mut rows {
+            let start = row.start + self.lead;
+            ensure!(
+                row.end - row.start == duration,
+                "inspect window at tick {start} exceeds idle time. Use --list"
+            );
+            let net = timeline.clock[&row.start];
+            let server_end_exclusive = net
+                .checked_add(duration as u32)
+                .context("server tick overflow")?;
+            for tick in row.start..row.end {
+                ensure!(
+                    timeline.clock.get(&tick) == Some(&(net + (tick - row.start) as u32)),
+                    "discontinuous server clock at tick {tick}"
+                );
+            }
+            row.capture = Some(Capture {
+                start,
+                end_exclusive: row.end,
+                server_start: net + self.lead as u32,
+                server_end_exclusive,
+                lead_in_rate: if self.lead == 0 {
+                    1.0
+                } else {
+                    self.offset as f32 / self.lead as f32
+                },
+            });
+        }
+        Ok((writes, rows))
+    }
+}
+
+/// Leave the recorded playback speed untouched unless a shortened lead-in was requested.
+fn accelerate(
+    demo: &[u8],
+    timeline: &Timeline,
+    writes: &mut Vec<ScheduledFieldWrite>,
+    rows: &[Inspection],
+) -> Result<()> {
+    let classes: Vec<_> = rows.iter().map(|row| row.weapon_class.as_str()).collect();
+    let paths = boundary::class_field_paths_batch(demo, &DemoIndex::build(demo)?, &classes)?;
+    for row in rows {
+        let capture = row.capture.as_ref().context("missing capture interval")?;
+        let fields = paths
+            .get(&row.weapon_class)
+            .context("missing weapon schema")?;
+        let mut rates = fields
+            .iter()
+            .filter(|(name, path)| path.len() == 1 && name.rsplit('.').next() == Some(RATE));
+        let (_, path) = rates.next().with_context(|| {
+            format!(
+                "{} has no playback rate field. Use normal lead-in",
+                row.weapon_class
+            )
+        })?;
+        ensure!(rates.next().is_none(), "ambiguous playback rate field");
+        let write = writes
+            .iter()
+            .find(|w| w.tick == row.start)
+            .context("missing inspect start")?
+            .clone();
+        let mut prior = None;
+        for w in timeline.original.iter().filter(|w| {
+            w.entity == write.entity_id
+                && w.serial == write.serial
+                && leaf(w) == RATE
+                && w.tick < row.end
+        }) {
+            ensure!(
+                w.tick < row.start,
+                "recorded playback rate change at tick {}",
+                w.tick
+            );
+            prior = Some(w);
+        }
+        ensure!(
+            prior.is_none_or(|w| CompactVal::from_debug_str(&w.value).as_f32() == Some(1.0)),
+            "cannot replace a nonstandard playback rate"
+        );
+        for (tick, rate) in [(row.start, capture.lead_in_rate), (capture.start, 1.0)] {
+            writes.push(ScheduledFieldWrite {
+                tick,
+                field_path: SmallPath::from_slice(path),
+                value: ScheduledScalar::F32(rate),
+                ..write.clone()
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Schedule an end-exclusive frame interval. The supplied ticks mark the first visible frame.
+pub fn insert_frames(
+    demo: &[u8],
+    pawn: i32,
+    ticks: &[i32],
+    bounds: &str,
+    fps: u32,
+    lead: Option<u32>,
+) -> Result<(Vec<u8>, Vec<Inspection>)> {
+    let window = FrameWindow::parse(bounds, fps, lead)?;
+    let timeline = timeline(demo, pawn)?;
+    let (mut writes, report) = window.schedule(&timeline, ticks)?;
+    if window.lead < window.offset {
+        accelerate(demo, &timeline, &mut writes, &report)?;
+    }
+    Ok((apply(demo, &timeline, writes)?, report))
 }
 
 /// Start inspections at demo ticks. Duration is a maximum in ticks, not a playback speed.
@@ -289,6 +461,10 @@ pub fn insert(
 ) -> Result<(Vec<u8>, Vec<Inspection>)> {
     let timeline = timeline(demo, pawn)?;
     let (writes, report) = plan(&timeline, ticks, duration)?;
+    Ok((apply(demo, &timeline, writes)?, report))
+}
+
+fn apply(demo: &[u8], timeline: &Timeline, writes: Vec<ScheduledFieldWrite>) -> Result<Vec<u8>> {
     let (out, _) = crate::apply_scheduled_entity_writes(demo, writes.clone())?;
     crate::upgrader::pipeline::verify_candidate_inproc(
         &out,
@@ -312,7 +488,7 @@ pub fn insert(
         -1,
         i32::MIN,
         i32::MAX,
-        &[STATE, TIME, ACTIVE, LIFE],
+        &[STATE, TIME, ACTIVE, LIFE, RATE],
     )? {
         if let Some(value) = pending.remove(&(
             actual.tick,
@@ -350,7 +526,7 @@ pub fn insert(
         pending.is_empty() && expected.next().is_none(),
         "missing fields on inspection readback"
     );
-    Ok((out, report))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -373,6 +549,73 @@ mod tests {
             clock: (10..=40).map(|tick| (tick, 1024 + tick as u32)).collect(),
             original: vec![],
         }
+    }
+
+    #[test]
+    fn frame_boundaries_round_independently_at_64_hz() {
+        let parse = FrameWindow::parse;
+        assert_eq!(
+            parse("60:150", 30, None).unwrap(),
+            FrameWindow {
+                offset: 128,
+                lead: 128,
+                visible: 192
+            }
+        );
+        assert_eq!(
+            parse("3:4", 30, Some(2)).unwrap(),
+            FrameWindow {
+                offset: 6,
+                lead: 2,
+                visible: 3
+            }
+        );
+        assert_eq!(parse("0:1", 60, None).unwrap().lead, 0);
+        for (bounds, fps, lead) in [
+            ("7", 30, None),
+            ("7:6", 30, None),
+            ("0:0", 30, None),
+            ("1:5", 0, None),
+            ("1:3", 240, None),
+            ("0:1", 240, None),
+            ("0:4294967295", 1, None),
+            ("0:3", 30, Some(1)),
+            ("1:3", 30, Some(0)),
+            ("1:3", 30, Some(3)),
+        ] {
+            assert!(parse(bounds, fps, lead).is_err());
+        }
+    }
+
+    #[test]
+    fn pre_roll_moves_activation_but_preserves_capture_and_restoration() {
+        let tl = fixture();
+        for (lead, activation, rate) in [(None, 10, 1.0), (Some(2), 16, 4.0)] {
+            let window = FrameWindow::parse("8:14", 64, lead).unwrap();
+            let (writes, rows) = window.schedule(&tl, &[18]).unwrap();
+            let capture = rows[0].capture.as_ref().unwrap();
+            assert_eq!((writes[0].tick, writes[2].tick), (activation, 24));
+            assert_eq!((capture.start, capture.end_exclusive), (18, 24));
+            assert_eq!(
+                (capture.server_start, capture.server_end_exclusive),
+                (1042, 1048)
+            );
+            assert_eq!(capture.lead_in_rate, rate);
+        }
+    }
+
+    #[test]
+    fn reject_clipped_overlapping_or_discontinuous_frame_windows() {
+        let mut tl = fixture();
+        let window = FrameWindow::parse("8:14", 64, None).unwrap();
+        for ticks in [&[7][..], &[17], &[35], &[18, 30]] {
+            assert!(window.schedule(&tl, ticks).is_err());
+        }
+        assert!(window.schedule(&tl, &[34, 18]).is_ok());
+        tl.clock.remove(&12);
+        assert!(window.schedule(&tl, &[18]).is_err());
+        tl.clock.insert(12, 4000);
+        assert!(window.schedule(&tl, &[18]).is_err());
     }
 
     #[test]

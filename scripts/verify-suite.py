@@ -55,6 +55,25 @@ def main():
                 raise RuntimeError("Expected identical inspection edits from both entry points")
             run(writer, "verify", "edited.dem")
             run(writer, "roundtrip", "edited.dem")
+            # A normal lead-in should reproduce the exact start and duration of a direct edit.
+            start = int(tick)
+            end = min(32, json.loads(subprocess.check_output(
+                [writer, *request, "--tick", tick, "--duration-ticks", "32", "-o", "direct.dem"],
+                cwd=folder, stdin=subprocess.DEVNULL))[0]["end"] - start)
+            if end >= 5:
+                frame_args = [*request, "--tick", str(start + 4), "--inspect-frames", f"4:{end}", "--fps", "64"]
+                run(writer, *frame_args, "-o", "window.dem")
+                if digest(folder / "window.dem") != digest(folder / "direct.dem"):
+                    raise RuntimeError("Normal inspect lead-in differs from the direct edit")
+                report = json.loads(subprocess.check_output(
+                    [tools / "s2dvr-parser.exe", *frame_args, "--lead-in-ticks", "2", "-o", "fast.dem"],
+                    cwd=folder, stdin=subprocess.DEVNULL))[0]
+                capture = report["capture"]
+                if (report["start"], capture["start"], capture["end_exclusive"], capture["lead_in_rate"]) != (
+                        start + 2, start + 4, start + end, 2.0):
+                    raise RuntimeError("Incorrect accelerated inspect interval")
+                run(writer, "verify", "fast.dem")
+                run(writer, "roundtrip", "fast.dem")
         for action in ("snapshot", "inject"):
             run(writer, "light", action, "--help")
         if args.light:

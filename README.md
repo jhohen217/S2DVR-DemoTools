@@ -40,6 +40,20 @@ Start playback in the player's first-person view before the first edited tick. J
 
 The parser executable also accepts `weapon-inspect`. Use `s2dvr-upgrade repair-inspects` for recovering existing input evidence from compatible older conversions.
 
+### Capture a window of an inspect
+
+To show frames 60 through 149 at 30 fps, set the first visible demo tick with `--tick`. Frame numbers start at zero and the end is exclusive. These are elapsed frames at your chosen frame rate, independent of the model's authored animation frames.
+
+```powershell
+.\s2dvr-writer.exe weapon-inspect round.dem --entity 810 --tick 1078 --inspect-frames 60:150 --fps 30 -o tail.dem
+```
+
+For this example, start first-person playback before tick 950. The inspect runs at normal speed for two seconds before capture. Record from tick 1078 up to, but excluding, tick 1270. The JSON report gives the animation trigger in `start` and the recording range in `capture.start` and `capture.end_exclusive`, plus equivalent server ticks. Frame boundaries round to the nearest 64 Hz demo tick. The writer rejects intervals that do not fit the idle window, including the lead-in, or cross a gap in the server clock.
+
+If there is little time before the cut, add `--lead-in-ticks 16`. This starts the example at tick 1062 and plays the opening at 8x for a quarter second. Normal speed resumes at tick 1078. The writer requires an unambiguous playback rate field and refuses to overwrite an existing rate change. Use the normal lead-in for the closest pose match.
+
+Both methods play the opening before the cut. Seeking directly to the requested tick can miss the animation. The demo keeps the lead-in, so use the capture range to leave it out of a video. CS2 controls the pose and natural animation length. A long window may include idle frames. Use `--duration-ticks` only with the original start-tick mode.
+
 ## Download FACEIT demos
 
 The Windows package includes FACEIT support in `s2dvr-parser.exe`. Copy `faceit.ini.example` to `faceit.ini` alongside the parser and fill in your own Data API key and Downloads token. Use a writable output location. Your existing credential file is separate from the release.
