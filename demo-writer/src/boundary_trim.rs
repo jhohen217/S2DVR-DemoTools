@@ -15,24 +15,6 @@ enum CheckpointScanEvent {
     StatefulMessage(NetMessage),
 }
 
-pub(super) fn payload_into<'a>(
-    demo: &'a [u8],
-    frame: &FrameRef,
-    decoder: &mut snap::raw::Decoder,
-    buf: &'a mut Vec<u8>,
-) -> Result<&'a [u8]> {
-    let raw = frame.payload(demo);
-    if !frame.compressed {
-        return Ok(raw);
-    }
-    let len = snap::raw::decompress_len(raw)?;
-    if buf.len() < len {
-        buf.resize(len, 0);
-    }
-    let actual = decoder.decompress(raw, &mut buf[..len])?;
-    Ok(&buf[..actual])
-}
-
 #[derive(Clone, Default)]
 pub(crate) struct TableFormat {
     pub(super) name: Option<String>,

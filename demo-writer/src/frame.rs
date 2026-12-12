@@ -103,24 +103,27 @@ impl FrameRef {
     }
 }
 
-pub fn read_varint(buf: &[u8], pos: &mut usize) -> Result<u32> {
-    let mut result: u32 = 0;
-    let mut shift = 0u32;
-    loop {
-        if *pos >= buf.len() {
-            bail!("truncated varint at offset {}", pos);
-        }
-        let byte = buf[*pos];
-        *pos += 1;
-        result |= ((byte & 0x7f) as u32) << shift;
-        if byte & 0x80 == 0 {
-            return Ok(result);
-        }
-        shift += 7;
-        if shift > 35 {
-            bail!("varint longer than 5 bytes at offset {}", pos);
-        }
+pub(crate) fn payload_into<'a>(
+    demo: &'a [u8],
+    frame: &FrameRef,
+    decoder: &mut snap::raw::Decoder,
+    buf: &'a mut Vec<u8>,
+) -> Result<&'a [u8]> {
+    let raw = frame.payload(demo);
+    if !frame.compressed {
+        return Ok(raw);
     }
+    let len = snap::raw::decompress_len(raw)?;
+    if buf.len() < len {
+        buf.resize(len, 0);
+    }
+    let actual = decoder.decompress(raw, &mut buf[..len])?;
+    Ok(&buf[..actual])
+}
+
+pub fn read_varint(buf: &[u8], pos: &mut usize) -> Result<u32> {
+    parser::first_pass::read_bits::read_varint(buf, pos)
+        .map_err(|err| anyhow::anyhow!("invalid frame varint at offset {pos}: {err:?}"))
 }
 
 #[allow(dead_code)]
@@ -284,6 +287,15 @@ fn scan_frames_slice(buf: &[u8], start_pos: usize) -> Result<(Vec<FrameRef>, usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_varints_reject_overflow_without_reading_the_next_field() {
+        for last in [0x10, 0x80, 0xff] {
+            let mut pos = 0;
+            assert!(read_varint(&[0xff, 0xff, 0xff, 0xff, last, 0], &mut pos).is_err());
+            assert_eq!(pos, 5);
+        }
+    }
 
     #[test]
     fn varint_roundtrip() {

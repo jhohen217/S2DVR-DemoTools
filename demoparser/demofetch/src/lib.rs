@@ -22,7 +22,7 @@ pub fn default_report_directory() -> std::path::PathBuf {
 use anyhow::{bail, Context, Result};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use ring::digest;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -800,7 +800,7 @@ fn validate_demo(path: &Path, format: DemoFormat) -> Result<(u64, String)> {
     // Hash the exact stored bytes below the decoder, including compressed headers and trailers.
     struct Archive {
         file: std::fs::File,
-        hash: Sha256,
+        hash: digest::Context,
         bytes: u64,
     }
     impl Read for Archive {
@@ -814,11 +814,11 @@ fn validate_demo(path: &Path, format: DemoFormat) -> Result<(u64, String)> {
     let file = std::fs::File::open(path)?;
     let mut archive = Archive {
         file,
-        hash: Sha256::new(),
+        hash: digest::Context::new(&digest::SHA256),
         bytes: 0,
     };
     let mut reader: Box<dyn Read + '_> = match format {
-        DemoFormat::Dem => Box::new(&mut archive),
+        DemoFormat::Dem => Box::new(std::io::BufReader::with_capacity(128 * 1024, &mut archive)),
         DemoFormat::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(
             std::io::BufReader::with_capacity(128 * 1024, &mut archive),
         )),
@@ -837,7 +837,12 @@ fn validate_demo(path: &Path, format: DemoFormat) -> Result<(u64, String)> {
         bail!("Demo contains only a signature and no payload");
     }
     drop(reader);
-    Ok((archive.bytes, format!("{:x}", archive.hash.finalize())))
+    use std::fmt::Write as _;
+    let mut sha256 = String::with_capacity(64);
+    for byte in archive.hash.finish().as_ref() {
+        write!(&mut sha256, "{byte:02x}")?;
+    }
+    Ok((archive.bytes, sha256))
 }
 
 /// Concurrent match downloads with bounded buffering. The receiver can start parsing as soon as

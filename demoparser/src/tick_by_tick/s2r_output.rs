@@ -213,11 +213,11 @@ struct KillEvent {
 /// The explicit `index` field is redundant by design: consumers can validate
 /// that an array was not reordered while copying/serializing metadata.
 #[derive(Debug, Clone, Serialize)]
-struct CosmeticMetadata {
+struct CosmeticMetadata<'a> {
     schema_version: u32,
     unknown_index: u32,
-    weapon_signatures: Vec<Option<WeaponCosmeticSignature>>,
-    glove_signatures: Vec<Option<GloveCosmeticSignature>>,
+    weapon_signatures: &'a [Option<WeaponCosmeticSignature>],
+    glove_signatures: &'a [Option<GloveCosmeticSignature>],
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -375,7 +375,7 @@ impl CosmeticCatalog {
         sorted_steamids: &[u64],
         grouped_records: &HashMap<u64, Vec<TickRecord>>,
         weapon_entities: &[WeaponEntitySnapshot],
-    ) -> Self {
+    ) -> Result<Self> {
         let mut catalog = Self::new();
         // This is intentionally the exact iteration order used by the frame
         // writer: sorted player SteamIDs, then source tick order.  That makes
@@ -383,13 +383,25 @@ impl CosmeticCatalog {
         for sid in sorted_steamids {
             let start = catalog.frame_indexes.len();
             if let Some(records) = grouped_records.get(sid) {
+                // Reuse adjacent frame indexes without allocating sticker lists or hashing names.
+                let mut last_weapon = None;
+                let mut last_glove = None;
+                let (mut weapon, mut glove) = (0, 0);
                 for record in records.iter().filter(|record| record.alive > 0) {
-                    let weapon = catalog.intern_weapon(record.weapon_cosmetic.as_ref());
-                    let glove = catalog.intern_glove(record.glove_cosmetic.as_ref());
+                    let current = record.weapon_cosmetic.as_ref();
+                    if !same_weapon(last_weapon, current) {
+                        weapon = catalog.intern_weapon(current);
+                        last_weapon = current;
+                    }
+                    let current = glove_key(record.glove_cosmetic.as_ref());
+                    if last_glove != current {
+                        glove = catalog.intern_glove(current.clone());
+                        last_glove = current;
+                    }
                     catalog.frame_indexes.push((weapon, glove));
                 }
             }
-            catalog.alive_counts.push((catalog.frame_indexes.len() - start) as u16);
+            catalog.alive_counts.push(s2r_count(catalog.frame_indexes.len() - start, "alive frames per player")?);
         }
         // Authority tracks can contain inactive or dropped cosmetics that never
         // appear in an active-weapon frame. Intern them into the same catalog so
@@ -401,15 +413,15 @@ impl CosmeticCatalog {
             let observation = weapon_snapshot_cosmetic(entity);
             catalog.intern_weapon(observation.as_ref());
         }
-        catalog
+        Ok(catalog)
     }
 
-    fn metadata(&self) -> CosmeticMetadata {
+    fn metadata(&self) -> CosmeticMetadata<'_> {
         CosmeticMetadata {
             schema_version: COSMETIC_SCHEMA_VERSION,
             unknown_index: 0,
-            weapon_signatures: self.weapon_signatures.clone(),
-            glove_signatures: self.glove_signatures.clone(),
+            weapon_signatures: &self.weapon_signatures,
+            glove_signatures: &self.glove_signatures,
         }
     }
 
@@ -439,8 +451,8 @@ impl CosmeticCatalog {
         }
     }
 
-    fn intern_glove(&mut self, observation: Option<&GloveCosmeticObservation>) -> u32 {
-        let Some(key) = glove_key(observation) else { return 0; };
+    fn intern_glove(&mut self, key: Option<GloveCosmeticKey>) -> u32 {
+        let Some(key) = key else { return 0; };
         match self.glove_indexes.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -454,6 +466,8 @@ impl CosmeticCatalog {
 }
 
 fn weapon_snapshot_cosmetic(snapshot: &WeaponEntitySnapshot) -> Option<WeaponCosmeticObservation> {
+    let item_definition_index = u16::try_from(snapshot.item_definition_index?).ok()?;
+    let paint_kit_id = snapshot.paint_kit_id?;
     let attribute = |definition| {
         snapshot.econ_attributes.iter().find_map(|attribute| {
             (attribute.definition_index == definition).then_some(&attribute.raw_value)
@@ -484,12 +498,12 @@ fn weapon_snapshot_cosmetic(snapshot: &WeaponEntitySnapshot) -> Option<WeaponCos
             display_case_keychain_id: attribute_raw_u32(322),
         });
     Some(WeaponCosmeticObservation {
-        item_definition_index: u16::try_from(snapshot.item_definition_index?).ok(),
+        item_definition_index: Some(item_definition_index),
         item_id: match (snapshot.item_id_high, snapshot.item_id_low) {
             (None, None) => None,
             (high, low) => Some((u64::from(high.unwrap_or(0)) << 32) | u64::from(low.unwrap_or(0))),
         },
-        paint_kit_id: snapshot.paint_kit_id,
+        paint_kit_id: Some(paint_kit_id),
         paint_seed: snapshot.paint_seed,
         wear: snapshot.wear.filter(|value| value.is_finite()),
         quality: None,
@@ -553,8 +567,30 @@ fn keychain_key(keychain: &KeychainObservation) -> Option<KeychainKey> {
     })
 }
 
+fn s2r_count(count: usize, section: &str) -> Result<u16> {
+    u16::try_from(count).map_err(|_| anyhow!("S2R {section} count {count} exceeds u16"))
+}
+
+// Float equality loses signed zero. Compare the same bits as the persisted key;
+// reordering stickers may cause an extra lookup, never a different index.
+fn same_weapon(a: Option<&WeaponCosmeticObservation>, b: Option<&WeaponCosmeticObservation>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none(); };
+    a.item_definition_index == b.item_definition_index
+        && a.item_id == b.item_id
+        && a.paint_kit_id == b.paint_kit_id
+        && a.paint_seed == b.paint_seed
+        && a.wear.map(f32::to_bits) == b.wear.map(f32::to_bits)
+        && a.quality == b.quality
+        && a.stattrak == b.stattrak
+        && a.custom_name == b.custom_name
+        && a.keychain.as_ref().and_then(keychain_key) == b.keychain.as_ref().and_then(keychain_key)
+        && a.stickers.iter().filter_map(sticker_key).eq(b.stickers.iter().filter_map(sticker_key))
+}
+
 fn weapon_key(observation: Option<&WeaponCosmeticObservation>) -> Option<WeaponCosmeticKey> {
     let observation = observation?;
+    let item_definition_index = observation.item_definition_index?;
+    let paint_kit_id = observation.paint_kit_id?;
     let mut stickers = observation
         .stickers
         .iter()
@@ -569,9 +605,9 @@ fn weapon_key(observation: Option<&WeaponCosmeticObservation>) -> Option<WeaponC
     // Both fields must be explicitly observed.  Paint kit zero is accepted if
     // it was observed; `None` is the only missing/unknown representation.
     Some(WeaponCosmeticKey {
-        item_definition_index: observation.item_definition_index?,
+        item_definition_index,
         item_id: observation.item_id,
-        paint_kit_id: observation.paint_kit_id?,
+        paint_kit_id,
         paint_seed: observation.paint_seed,
         wear_bits: finite(observation.wear).map(f32::to_bits),
         quality: observation.quality,
@@ -2958,7 +2994,7 @@ fn write_replay_s2r_inner(
     // Build cosmetic signatures before metadata, as the catalog is stored in
     // that JSON block and frame indexes refer to it below.
     let cosmetic_catalog =
-        CosmeticCatalog::from_records(&sorted_steamids, grouped_records, weapon_entities);
+        CosmeticCatalog::from_records(&sorted_steamids, grouped_records, weapon_entities)?;
 
     // ── Build variable-length sections ahead of time to compute offsets ───────
     let mut metadata: serde_json::Value = if let Some(collection) = collection {
@@ -3022,8 +3058,9 @@ fn write_replay_s2r_inner(
         build_round_kill_events(game_events, &steamid_to_idx, min_tick, max_tick)
     } else { build_kill_events(collection.expect("collection scope has identity"), collection_data, &steamid_to_idx) };
     enrich_kill_events(&mut kill_events, game_events, &steamid_to_idx, grouped_records);
-    let kill_count = kill_events.len() as u32;
-    let util_count = utility_thrown.len() as u32;
+    let kill_count = s2r_count(kill_events.len(), "kills")?;
+    let util_count = s2r_count(utility_thrown.len(), "utility events")?;
+    let fire_count = s2r_count(weapon_fire_events.len(), "weapon fire events")?;
 
     let alive_frame_counts = &cosmetic_catalog.alive_counts;
 
@@ -3038,7 +3075,7 @@ fn write_replay_s2r_inner(
     let meta_offset: u32 = players_offset + (player_count as u32 * PLAYER_ENTRY_SIZE);
     let frames_offset: u32 = meta_offset + 4 + meta_len;
     let kills_offset: u32 = frames_offset + frames_block_size;
-    let util_offset: u32 = kills_offset + 2 + kill_count * KILL_ENTRY_SIZE;
+    let util_offset: u32 = kills_offset + 2 + u32::from(kill_count) * KILL_ENTRY_SIZE;
 
     // Trajectory block: 4 (count u32) + per-traj: 8 header + 16 * point_count
     // v5 traj header: thrower(1)+type(1)+point_count(2)+entity_id(4) = 8 bytes
@@ -3046,16 +3083,18 @@ fn write_replay_s2r_inner(
         .iter()
         .map(|t| 8u32 + 16 * t.trajectory_points.len() as u32)
         .sum::<u32>();
-    let traj_offset: u32 = util_offset + 2 + util_count * UTIL_ENTRY_SIZE;
+    let traj_offset: u32 = util_offset + 2 + u32::from(util_count) * UTIL_ENTRY_SIZE;
     let wf_offset: u32 = traj_offset + traj_block_size;
     // Weapon-fire rows have a fixed 12-byte prefix followed by four bytes per
     // victim. Keep this v4/v5/v6 sizing separate from the new v7 append-only
     // audio block, so the existing section offsets and bytes remain unchanged.
-    let wf_block_size = 2_u32
-        + weapon_fire_events
-            .iter()
-            .map(|wf| 12_u32 + 4_u32 * wf.victim_steamids.len() as u32)
-            .sum::<u32>();
+    let wf_block_size = weapon_fire_events.iter().try_fold(2_u32, |size, wf| {
+        let n = wf.victim_steamids.len();
+        if n > u8::MAX as usize || wf.damages.len() != n || wf.kill_flags.len() != n {
+            return Err(anyhow!("Invalid S2R victim counts at tick {}", wf.tick));
+        }
+        Ok(size + 12 + 4 * n as u32)
+    })?;
     let audio_offset = wf_offset
         .checked_add(wf_block_size)
         .ok_or_else(|| anyhow!("S2R audio offset exceeds u32"))?;
@@ -3353,7 +3392,7 @@ fn write_replay_s2r_inner(
     //   known_flags:u8    (1)   same bit positions, absent means unknown
     //   penetrated: u16   (2)   surface count, 65535 unknown
     // =========================================================================
-    w.write_all(&(kill_events.len() as u16).to_le_bytes())?;
+    w.write_all(&kill_count.to_le_bytes())?;
     for ev in &kill_events {
         w.write_all(&ev.tick.to_le_bytes())?;
         w.write_all(&[ev.killer_idx])?;
@@ -3375,7 +3414,7 @@ fn write_replay_s2r_inner(
     //   entity_id:   u16   (2)   v5: grenade entity ID (was pad in v3/v4)
     //   land_pos:    [f32;3] (12)
     // =========================================================================
-    w.write_all(&(utility_thrown.len() as u16).to_le_bytes())?;
+    w.write_all(&util_count.to_le_bytes())?;
     for ut in utility_thrown {
         let thrower_idx = steamid_to_idx
             .get(&ut.thrower_steamid)
@@ -3451,7 +3490,7 @@ fn write_replay_s2r_inner(
         .and_then(|value| steamid_to_idx.get(&value.steam_id).copied())
         .unwrap_or(255) as u8;
 
-    w.write_all(&(weapon_fire_events.len() as u16).to_le_bytes())?;
+    w.write_all(&fire_count.to_le_bytes())?;
     for wf in weapon_fire_events {
         let attacker_idx = if shared_round {
             steamid_to_idx.get(&wf.attacker_steamid).copied().unwrap_or(255) as u8
@@ -4643,6 +4682,24 @@ mod tests {
     }
 
     #[test]
+    fn repeated_cosmetics_preserve_bit_changes_and_unknown_frames() {
+        let mut weapon = WeaponCosmeticObservation {
+            item_definition_index: Some(1), paint_kit_id: Some(0),
+            stickers: vec![StickerObservation { sticker_id: 5, slot: Some(0), wear: Some(0.0), ..Default::default() }],
+            ..Default::default()
+        };
+        let row = |weapon_cosmetic| TickRecord { alive: 1, weapon_cosmetic, ..Default::default() };
+        let mut frames = vec![row(None), row(Some(weapon.clone())), row(Some(weapon.clone()))];
+        weapon.stickers[0].wear = Some(-0.0);
+        frames.extend([row(Some(weapon.clone())), row(None), row(Some(weapon))]);
+        let records = HashMap::from([(1, frames)]);
+        let catalog = CosmeticCatalog::from_records(&[1], &records, &[]).unwrap();
+        assert_eq!(catalog.frame_indexes, [(0, 0), (1, 0), (1, 0), (2, 0), (0, 0), (2, 0)]);
+        assert_eq!(s2r_count(65535, "frames").unwrap(), u16::MAX);
+        assert!(s2r_count(65536, "frames").is_err());
+    }
+
+    #[test]
     fn cosmetic_schema_two_catalog_is_normalized_contiguous_and_json_safe() {
         let observation = WeaponCosmeticObservation {
             item_definition_index: Some(7),
@@ -4714,7 +4771,7 @@ mod tests {
             }],
         );
 
-        let catalog = CosmeticCatalog::from_records(&[1, 2], &records, &[]);
+        let catalog = CosmeticCatalog::from_records(&[1, 2], &records, &[]).unwrap();
         assert_eq!(catalog.weapon_signatures.len(), 2);
         assert_eq!(catalog.glove_signatures.len(), 2);
         assert_eq!(

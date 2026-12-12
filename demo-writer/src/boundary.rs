@@ -3049,7 +3049,7 @@ fn scan_entity_stream_inner(
             continue;
         }
         let tick = frame.tick();
-        let raw = trim_builder::payload_into(demo, frame, &mut decoder, &mut decompressed)?;
+        let raw = crate::frame::payload_into(demo, frame, &mut decoder, &mut decompressed)?;
         let checkpoint = frame.cmd == CMD_FULL_PACKET;
         let packet;
         let data = match frame.cmd {

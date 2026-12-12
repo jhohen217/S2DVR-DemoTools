@@ -66,7 +66,7 @@ pub fn light_snapshot(demo: &[u8], idx: &index::DemoIndex, id: i32, tick: i32) -
         if !matches!(frame.cmd, CMD_FULL_PACKET | CMD_PACKET) {
             continue;
         }
-        let raw = trim_builder::payload_into(demo, frame, &mut decoder, &mut buffer)?;
+        let raw = crate::frame::payload_into(demo, frame, &mut decoder, &mut buffer)?;
         let packet;
         let data = if frame.cmd == CMD_FULL_PACKET {
             let Some(full) = CDemoFullPacket::decode(raw)?.packet else { continue };
@@ -245,14 +245,14 @@ pub fn light_inject(
     for frame in &idx.frames {
         let mut changed = None;
         if frame.cmd == CMD_STRING_TABLES {
-            let raw = trim_builder::payload_into(demo, frame, &mut decoder, &mut buffer)?;
+            let raw = crate::frame::payload_into(demo, frame, &mut decoder, &mut buffer)?;
             let mut t = CDemoStringTables::decode(raw)?;
             state.tables(&t);
             tables.overlay(t.clone());
             add_light_baseline(&mut t, class, &baseline)?;
             changed = Some(t.encode_to_vec());
         } else if matches!(frame.cmd, CMD_PACKET | CMD_SIGNON_PACKET | CMD_FULL_PACKET) {
-            let raw = trim_builder::payload_into(demo, frame, &mut decoder, &mut buffer)?;
+            let raw = crate::frame::payload_into(demo, frame, &mut decoder, &mut buffer)?;
             let mut full = None;
             let data = if frame.cmd == CMD_FULL_PACKET {
                 let mut f = CDemoFullPacket::decode(raw)?;

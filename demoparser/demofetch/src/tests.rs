@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ID: &str = "1-cb038819-b0d0-4471-b25c-0e7468ab1eb1";
@@ -708,9 +709,11 @@ async fn remaining_probe_budget_finds_older_exceptions_after_queue_is_full() {
 }
 
 #[test]
-fn hash_covers_every_compressed_member() {
+fn hash_covers_raw_demo_and_every_compressed_member() {
     let directory = tempfile::tempdir().unwrap();
-    for (format, member) in [(DemoFormat::Gzip, gzip()), (DemoFormat::Zstd, zstd())] {
+    let mut raw = b"PBDEMS2\0".to_vec();
+    raw.resize(150_000, 0x5a);
+    for (format, member) in [(DemoFormat::Dem, raw), (DemoFormat::Gzip, gzip()), (DemoFormat::Zstd, zstd())] {
         let bytes = member.repeat(3);
         let path = directory.path().join(format.extension());
         std::fs::write(&path, &bytes).unwrap();

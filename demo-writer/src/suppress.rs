@@ -1,28 +1,16 @@
-//! Remove a player's shots from a demo, at the source.
-//!
-//! This is the first edit the writer makes to packet contents rather than to the container
-//! around them. It rests entirely on `roundtrip`: the bit writer reproduces every inner packet
-//! byte for byte, so dropping a message and re-encoding the rest changes exactly the message that
-//! was dropped and nothing else.
-//!
-//! What it removes is the *presentation* of a shot — the temp entity the client draws the tracer,
-//! muzzle flash and impact from, and the weapon sound. What it cannot yet remove lives in
-//! `svc_PacketEntities`: the magazine, the shots-fired counter that CS2's animation graph reads,
-//! and the recoil and aim-punch state. Those are delta-encoded against the previous tick, and
-//! editing them is a separate piece of work. Until then a suppressed shot is silent and leaves no
-//! tracer, but the player may still be animated firing it — which is exactly the question this
-//! command exists to answer.
+//! Scan CS2 packets and edit the messages associated with selected shots.
+//! Entity deltas and pose changes are handled by the boundary editor.
 
 use crate::bitwriter::{self, NetMessage};
 use crate::frame::*;
 use crate::index::DemoIndex;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use csgoproto::{
     CDemoPacket, CMsgPlaceDecalEvent, CMsgSosStartSoundEvent, CMsgSosStopSoundEvent,
     CMsgTeFireBullets, CUserMsgParticleManager, CcsUsrMsgWeaponSound, CsgoUserCmdPb,
     CsvcMsgUserCommands,
 };
-pub use parser::second_pass::usercmd_delta::apply_delta;
+use parser::second_pass::usercmd_delta::decode_server_command;
 use prost::Message;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -220,87 +208,79 @@ fn apply_pose_write(
     }
 }
 
-/// Every tick each player asked to fire, by pawn entity.
-///
-/// Discharges are not the same thing as trigger pulls: a shot that never reached the server leaves
-/// no `GE_FireBullets` but still leaves the press in the player's commands, and TrueView will
-/// happily fire the weapon from it. Anything scoped to the discharge list therefore misses those
-/// players entirely — which is exactly how a firing animation survived every fix aimed at shooters.
-#[allow(dead_code)]
-pub fn attack_ticks(demo: &[u8], index: &DemoIndex) -> Result<BTreeMap<i32, BTreeSet<i32>>> {
-    use prost::Message;
-    let mut out: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
-    let mut baselines: BTreeMap<i32, CsgoUserCmdPb> = BTreeMap::new();
-    for frame in &index.frames {
-        if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET && frame.cmd != CMD_FULL_PACKET
-        {
-            continue;
-        }
-        let tick = frame.tick();
-        let payload = frame_payload(demo, frame)?;
-        let messages = if frame.cmd == CMD_FULL_PACKET {
-            match csgoproto::CDemoFullPacket::decode(payload.as_slice())?.packet {
-                Some(packet) => crate::bitwriter::read_messages(packet.data())?,
-                None => continue,
-            }
-        } else {
-            crate::bitwriter::read_messages(CDemoPacket::decode(payload.as_slice())?.data())?
-        };
-        for message in messages {
-            if message.msg_type != SVC_USER_CMDS {
-                continue;
-            }
-            let Ok(msg) = CsvcMsgUserCommands::decode(message.payload.as_slice()) else {
-                continue;
-            };
-            for command in &msg.commands {
-                let slot = command.player_slot();
-                if slot < 0 {
-                    continue;
-                }
-                let full = command.data.as_ref().filter(|d| !d.is_empty());
-                let delta = command.delta_data.as_ref().filter(|d| !d.is_empty());
-                let mut next = if let Some(data) = full {
-                    CsgoUserCmdPb::decode(data.as_ref()).ok()
-                } else if delta.is_some() {
-                    baselines.get(&slot).cloned()
-                } else {
-                    continue;
-                };
-                if let Some(data) = delta {
-                    next = next
-                        .as_ref()
-                        .and_then(|base| apply_delta(base, data.as_ref()));
-                }
-                let Some(decoded) = next else { continue };
-                baselines.insert(slot, decoded.clone());
-                let Some(base) = decoded.base.as_ref() else {
-                    continue;
-                };
-                let asked = base
-                    .buttons_pb
-                    .as_ref()
-                    .is_some_and(|b| b.buttonstate1() & IN_ATTACK != 0)
-                    || base
-                        .subtick_moves
-                        .iter()
-                        .any(|step| step.button() & IN_ATTACK != 0);
-                if asked {
-                    out.entry(entity_index(base.pawn_entity_handle()))
-                        .or_default()
-                        .insert(tick);
-                }
-            }
-        }
-    }
-    Ok(out)
+/// Ordinary inspection historically skips bad packet envelopes. Command and
+/// suppression scans also need checkpoints, and propagate envelope errors.
+#[derive(Default)]
+struct PacketReader {
+    decoder: snap::raw::Decoder,
+    decompressed: Vec<u8>,
+    scratch: Vec<u8>,
 }
 
-/// Every discharge in the demo, in frame order.
-///
-/// Read from the temp entity rather than from the `weapon_fire` game event: this is the message
-/// the client actually draws the shot from, it names the shooter by entity handle, and it is the
-/// message the suppression removes.
+impl PacketReader {
+    fn visit(
+        &mut self,
+        demo: &[u8],
+        frame: &FrameRef,
+        strict: bool,
+        want: impl FnMut(u32) -> bool,
+        mut visit: impl FnMut(u32, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let raw = match payload_into(demo, frame, &mut self.decoder, &mut self.decompressed) {
+            Ok(raw) => raw,
+            Err(_) if !strict => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        let packet;
+        let data = if frame.cmd == CMD_FULL_PACKET {
+            let Some(inner) = csgoproto::CDemoFullPacket::decode(raw)?.packet else { return Ok(()) };
+            packet = inner;
+            std::borrow::Cow::Borrowed(packet.data())
+        } else {
+            match parser::first_pass::parser::demo_packet_data(raw) {
+                Ok(data) => data,
+                Err(_) if !strict => return Ok(()),
+                Err(err) => return Err(err.into()),
+            }
+        };
+        bitwriter::for_each_message_filtered_slice_indexed_with_scratch(
+            &data, &mut self.scratch, want, |_, kind, bytes| visit(kind, bytes),
+        )
+    }
+}
+
+pub(crate) fn visit_inputs(
+    demo: &[u8],
+    index: &DemoIndex,
+    from: i32,
+    to: i32,
+    mut visit: impl FnMut(i32, i32, &CsgoUserCmdPb),
+) -> Result<()> {
+    let mut reader = PacketReader::default();
+    let mut baselines = BTreeMap::new();
+    for frame in &index.frames {
+        let tick = frame.tick();
+        if tick > to || !matches!(frame.cmd, CMD_PACKET | CMD_SIGNON_PACKET | CMD_FULL_PACKET) {
+            continue;
+        }
+        reader.visit(demo, frame, true, |kind| kind == SVC_USER_CMDS, |_, bytes| {
+            let Ok(msg) = CsvcMsgUserCommands::decode(bytes) else { return Ok(()) };
+            for command in msg.commands {
+                let slot = command.player_slot();
+                if slot < 0 { continue; }
+                let Some(next) = decode_server_command(baselines.get(&slot), &command) else { continue };
+                // Warm up the per-player baselines before reporting the selected range.
+                if tick >= from {
+                    visit(tick, slot, &next);
+                }
+                baselines.insert(slot, next);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) struct PacketScanSummary {
     pub ordinary_packet_ticks: BTreeSet<i32>,
     pub checkpoint_ticks: Vec<i32>,
@@ -333,20 +313,19 @@ pub(crate) fn record_event_dictionary(
     dictionary: &mut HashMap<i32, (String, Vec<String>)>,
 ) -> Result<()> {
     let list = csgoproto::CMsgSource1LegacyGameEventList::decode(payload)?;
-    for descriptor in list.descriptors {
-        dictionary.insert(
-            descriptor.eventid(),
-            (
-                descriptor.name().to_string(),
-                descriptor
-                    .keys
-                    .iter()
-                    .map(|key| key.name().to_string())
-                    .collect(),
-            ),
-        );
-    }
+    extend_dictionary(list, dictionary);
     Ok(())
+}
+
+fn extend_dictionary(
+    list: csgoproto::CMsgSource1LegacyGameEventList,
+    dictionary: &mut HashMap<i32, (String, Vec<String>)>,
+) {
+    for descriptor in list.descriptors {
+        let id = descriptor.eventid();
+        let names = descriptor.keys.into_iter().map(|key| key.name.unwrap_or_default()).collect();
+        dictionary.insert(id, (descriptor.name.unwrap_or_default(), names));
+    }
 }
 
 pub(crate) fn decode_wanted_game_event(
@@ -393,6 +372,7 @@ pub(crate) fn scan_packets_clocks_events_shots(
     let mut dictionary: HashMap<i32, (String, Vec<String>)> = HashMap::new();
     let mut game_events_out = Vec::new();
     let mut shots_out = Vec::new();
+    let mut reader = PacketReader::default();
 
     for frame in &index.frames {
         match frame.cmd {
@@ -405,13 +385,12 @@ pub(crate) fn scan_packets_clocks_events_shots(
                         checkpoint_before_ordinary_ticks.insert(tick);
                     }
                 }
-                let Some(messages) = packet_messages(demo, frame)? else {
-                    continue;
-                };
-                for message in &messages {
-                    match message.msg_type {
+                reader.visit(demo, frame, false, |kind| matches!(kind,
+                    4 | GE_SOURCE1_LEGACY_GAME_EVENT_LIST | GE_SOURCE1_LEGACY_GAME_EVENT | GE_FIRE_BULLETS
+                ), |kind, bytes| {
+                    match kind {
                         4 if frame.cmd == CMD_PACKET => {
-                            if let Ok(t) = csgoproto::CnetMsgTick::decode(message.payload.as_slice())
+                            if let Ok(t) = csgoproto::CnetMsgTick::decode(bytes)
                             {
                                 if let Some(val) = t.tick {
                                     net_ticks.insert(tick, val);
@@ -419,12 +398,12 @@ pub(crate) fn scan_packets_clocks_events_shots(
                             }
                         }
                         GE_SOURCE1_LEGACY_GAME_EVENT_LIST => {
-                            record_event_dictionary(&message.payload, &mut dictionary)?;
+                            record_event_dictionary(bytes, &mut dictionary)?;
                         }
                         GE_SOURCE1_LEGACY_GAME_EVENT => {
                             if let Some(ev) = decode_wanted_game_event(
                                 tick,
-                                &message.payload,
+                                bytes,
                                 &dictionary,
                                 wanted,
                             ) {
@@ -433,14 +412,15 @@ pub(crate) fn scan_packets_clocks_events_shots(
                         }
                         GE_FIRE_BULLETS => {
                             if let Some(shot) =
-                                decode_shot_message(frame.index, tick, &message.payload)
+                                decode_shot_message(frame.index, tick, bytes)
                             {
                                 shots_out.push(shot);
                             }
                         }
                         _ => {}
                     }
-                }
+                    Ok(())
+                })?;
             }
             CMD_FULL_PACKET => {
                 let tick = frame.tick();
@@ -480,35 +460,14 @@ pub(crate) fn scan_packets_clocks_events_shots(
 }
 
 pub fn shots(demo: &[u8], index: &DemoIndex) -> Result<Vec<Shot>> {
+    let mut reader = PacketReader::default();
     let mut found = Vec::new();
     for frame in &index.frames {
-        if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET {
-            continue;
-        }
-        let Some(messages) = packet_messages(demo, frame)? else {
-            continue;
-        };
-        for message in &messages {
-            if message.msg_type != GE_FIRE_BULLETS {
-                continue;
-            }
-            let Ok(shot) = CMsgTeFireBullets::decode(message.payload.as_slice()) else {
-                continue;
-            };
-            let handle = shot.player();
-            found.push(Shot {
-                frame: frame.index,
-                tick: frame.tick(),
-                player_handle: handle,
-                entity_index: entity_index(handle),
-                weapon_id: shot.weapon_id(),
-                item_def_index: shot.item_def_index(),
-                origin: shot.origin.as_ref().map(|v| [v.x(), v.y(), v.z()]),
-                angles: shot.angles.as_ref().map(|a| [a.x(), a.y(), a.z()]),
-                inaccuracy: shot.inaccuracy(),
-                spread: shot.spread(),
-                ent_origin: shot.ent_origin.as_ref().map(|v| [v.x(), v.y(), v.z()]),
-            });
+        if matches!(frame.cmd, CMD_PACKET | CMD_SIGNON_PACKET) {
+            reader.visit(demo, frame, false, |kind| kind == GE_FIRE_BULLETS, |_, bytes| {
+                found.extend(decode_shot_message(frame.index, frame.tick(), bytes));
+                Ok(())
+            })?;
         }
     }
     Ok(found)
@@ -743,24 +702,9 @@ impl Suppression {
             if slot < 0 {
                 continue;
             }
-            let full = command.data.as_ref().filter(|d| !d.is_empty());
-            let delta = command.delta_data.as_ref().filter(|d| !d.is_empty());
-            let mut next = if let Some(data) = full {
-                match CsgoUserCmdPb::decode(data.as_ref()) {
-                    Ok(decoded) => Some(decoded),
-                    Err(_) => continue,
-                }
-            } else if delta.is_some() {
-                baselines.get(&slot).cloned()
-            } else {
+            let Some(mut decoded) = decode_server_command(baselines.get(&slot), command) else {
                 continue;
             };
-            if let Some(data) = delta {
-                next = next
-                    .as_ref()
-                    .and_then(|baseline| apply_delta(baseline, data.as_ref()));
-            }
-            let Some(mut decoded) = next else { continue };
 
             // The baseline must track what the client will now believe, so it is stored after the
             // edit rather than before: a later delta applies on top of the edited command.
@@ -809,13 +753,13 @@ impl Suppression {
                 }
             }
 
-            baselines.insert(slot, decoded.clone());
             if mine && changed {
                 let mut buffer = Vec::with_capacity(decoded.encoded_len());
                 decoded.encode(&mut buffer)?;
                 command.data = Some(buffer.into());
                 command.delta_data = None;
             }
+            baselines.insert(slot, decoded);
         }
 
         if !changed {
@@ -825,64 +769,6 @@ impl Suppression {
         msg.encode(&mut buffer)?;
         Ok(Some(buffer))
     }
-}
-
-/// The rewritten payload for one frame, or `None` when this frame keeps its original bytes.
-///
-/// Returning `None` rather than an identical copy matters: the writer splices unedited frames
-/// byte for byte, and a frame that re-encodes to the same bits should still take that path rather
-/// than be rebuilt.
-#[allow(dead_code)]
-pub fn rewrite_frame(
-    demo: &[u8],
-    frame: &FrameRef,
-    suppression: &Suppression,
-    stats: &mut SuppressStats,
-) -> Result<Option<Vec<u8>>> {
-    if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET {
-        return Ok(None);
-    }
-    let tick = frame.tick();
-    if !suppression.covers(tick) {
-        return Ok(None);
-    }
-    let Some(messages) = packet_messages(demo, frame)? else {
-        return Ok(None);
-    };
-
-    let mut kept = Vec::with_capacity(messages.len());
-    let mut dropped = SuppressStats::default();
-    for message in messages {
-        if suppression.drops(&message, tick) {
-            match message.msg_type {
-                GE_FIRE_BULLETS => dropped.fire_bullets += 1,
-                CS_UM_WEAPON_SOUND => dropped.weapon_sounds += 1,
-                _ => {}
-            }
-            continue;
-        }
-        kept.push(message);
-    }
-
-    if dropped.fire_bullets == 0 && dropped.weapon_sounds == 0 {
-        return Ok(None);
-    }
-
-    stats.fire_bullets += dropped.fire_bullets;
-    stats.weapon_sounds += dropped.weapon_sounds;
-    stats.frames_rewritten += 1;
-
-    // Re-wrapped as an uncompressed packet. The frame header records compression per frame, so a
-    // rewritten frame may simply stop being compressed; leaving it uncompressed keeps the edit
-    // auditable, and the caller clears the frame's compressed flag to match.
-    let packet = CDemoPacket {
-        data: Some(bitwriter::write_messages(&kept).into()),
-    };
-    let mut buffer = Vec::with_capacity(packet.encoded_len());
-    packet
-        .encode(&mut buffer)
-        .context("could not re-encode an edited packet")?;
-    Ok(Some(buffer))
 }
 
 /// One decoded legacy game event, with its keys named.
@@ -909,111 +795,72 @@ impl GameEvent {
 /// The events a shot can be held responsible for.
 pub const DAMAGE_EVENTS: [&str; 2] = ["player_hurt", "player_death"];
 
-/// The numeric ids the demo uses for the named game events.
-///
-/// Events travel as ids once the dictionary has been sent, so anything that wants to drop a
-/// particular event by name has to resolve it first. Reads the same dictionary `game_events` does.
-pub fn event_ids(demo: &[u8], index: &DemoIndex, wanted: &[&str]) -> Result<BTreeSet<i32>> {
-    use csgoproto::CMsgSource1LegacyGameEventList;
-    let mut ids = BTreeSet::new();
-    for frame in &index.frames {
-        if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET && frame.cmd != CMD_FULL_PACKET
-        {
-            continue;
-        }
-        let payload = frame_payload(demo, frame)?;
-        let messages = if frame.cmd == CMD_FULL_PACKET {
-            match csgoproto::CDemoFullPacket::decode(payload.as_slice())?.packet {
-                Some(packet) => crate::bitwriter::read_messages(packet.data())?,
-                None => continue,
-            }
-        } else {
-            crate::bitwriter::read_messages(CDemoPacket::decode(payload.as_slice())?.data())?
-        };
-        for message in messages {
-            if message.msg_type != GE_SOURCE1_LEGACY_GAME_EVENT_LIST {
-                continue;
-            }
-            if let Ok(list) = CMsgSource1LegacyGameEventList::decode(message.payload.as_slice()) {
-                for descriptor in &list.descriptors {
-                    if wanted.contains(&descriptor.name()) {
-                        ids.insert(descriptor.eventid());
-                    }
-                }
-            }
-        }
-    }
-    Ok(ids)
+#[derive(Default)]
+pub(crate) struct SuppressionScan {
+    pub shots: Vec<Shot>,
+    pub events: Vec<GameEvent>,
+    pub hurt_ids: BTreeSet<i32>,
 }
 
-/// Every game event of the named kinds, decoded against the demo's own event dictionary.
-///
-/// CS2 sends the dictionary once, as `GE_Source1LegacyGameEventList`, and thereafter refers to
-/// events by id with their keys positional and unnamed. So the dictionary has to be read first and
-/// the ids resolved through it; an event stream read without it is a list of anonymous numbers.
-pub fn game_events(demo: &[u8], index: &DemoIndex, wanted: &[&str]) -> Result<Vec<GameEvent>> {
-    use csgoproto::{CMsgSource1LegacyGameEvent, CMsgSource1LegacyGameEventList};
-
-    let mut dictionary: HashMap<i32, (String, Vec<String>)> = HashMap::new();
-    let mut found = Vec::new();
-
+/// One pass for all suppression inputs. Checkpoint dictionaries contribute
+/// IDs but checkpoint event copies must never count as fresh damage or shots.
+pub(crate) fn scan_suppression(demo: &[u8], index: &DemoIndex) -> Result<SuppressionScan> {
+    let mut scan = SuppressionScan::default();
+    let mut dictionary = HashMap::new();
+    let mut reader = PacketReader::default();
     for frame in &index.frames {
-        if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET {
+        if !matches!(frame.cmd, CMD_PACKET | CMD_SIGNON_PACKET | CMD_FULL_PACKET) {
             continue;
         }
-        let Some(messages) = packet_messages(demo, frame)? else {
-            continue;
-        };
-        for message in &messages {
-            match message.msg_type {
+        let ordinary = frame.cmd != CMD_FULL_PACKET;
+        reader.visit(demo, frame, true, |kind| {
+            kind == GE_SOURCE1_LEGACY_GAME_EVENT_LIST
+                || (ordinary && matches!(kind, GE_FIRE_BULLETS | GE_SOURCE1_LEGACY_GAME_EVENT))
+        }, |kind, bytes| {
+            match kind {
                 GE_SOURCE1_LEGACY_GAME_EVENT_LIST => {
-                    let list = CMsgSource1LegacyGameEventList::decode(message.payload.as_slice())?;
-                    for descriptor in list.descriptors {
-                        dictionary.insert(
-                            descriptor.eventid(),
-                            (
-                                descriptor.name().to_string(),
-                                descriptor
-                                    .keys
-                                    .iter()
-                                    .map(|key| key.name().to_string())
-                                    .collect(),
-                            ),
-                        );
+                    let list = match csgoproto::CMsgSource1LegacyGameEventList::decode(bytes) {
+                        Ok(list) => list,
+                        Err(_) if !ordinary => return Ok(()),
+                        Err(err) => return Err(err.into()),
+                    };
+                    for descriptor in &list.descriptors {
+                        if descriptor.name() == "player_hurt" {
+                            scan.hurt_ids.insert(descriptor.eventid());
+                        }
+                    }
+                    if ordinary {
+                        extend_dictionary(list, &mut dictionary);
                     }
                 }
-                GE_SOURCE1_LEGACY_GAME_EVENT => {
-                    let Ok(event) = CMsgSource1LegacyGameEvent::decode(message.payload.as_slice())
-                    else {
-                        continue;
-                    };
-                    let Some((name, key_names)) = dictionary.get(&event.eventid()) else {
-                        continue;
-                    };
-                    if !wanted.iter().any(|w| w == name) {
-                        continue;
-                    }
-                    let keys = event
-                        .keys
-                        .iter()
-                        .enumerate()
-                        .map(|(i, key)| {
-                            let label = key_names
-                                .get(i)
-                                .cloned()
-                                .unwrap_or_else(|| format!("key{i}"));
-                            (label, key_value(key))
-                        })
-                        .collect();
-                    found.push(GameEvent {
-                        tick: frame.tick(),
-                        name: name.clone(),
-                        keys,
-                    });
-                }
-                _ => {}
+                GE_FIRE_BULLETS => scan.shots.extend(decode_shot_message(frame.index, frame.tick(), bytes)),
+                GE_SOURCE1_LEGACY_GAME_EVENT => scan.events.extend(
+                    decode_wanted_game_event(frame.tick(), bytes, &dictionary, &DAMAGE_EVENTS)),
+                _ => unreachable!(),
             }
-        }
+            Ok(())
+        })?;
+    }
+    Ok(scan)
+}
+
+pub fn game_events(demo: &[u8], index: &DemoIndex, wanted: &[&str]) -> Result<Vec<GameEvent>> {
+    let mut dictionary = HashMap::new();
+    let mut reader = PacketReader::default();
+    let mut found = Vec::new();
+    for frame in &index.frames {
+        if !matches!(frame.cmd, CMD_PACKET | CMD_SIGNON_PACKET) { continue; }
+        reader.visit(demo, frame, false,
+            |kind| matches!(kind, GE_SOURCE1_LEGACY_GAME_EVENT_LIST | GE_SOURCE1_LEGACY_GAME_EVENT),
+            |kind, bytes| {
+                if kind == GE_SOURCE1_LEGACY_GAME_EVENT_LIST {
+                    record_event_dictionary(bytes, &mut dictionary)?;
+                } else {
+                    found.extend(decode_wanted_game_event(frame.tick(), bytes, &dictionary, wanted));
+                }
+                Ok(())
+            },
+        )?;
     }
     Ok(found)
 }
@@ -1066,13 +913,11 @@ pub struct OrphanedDamage {
 /// recording stops simulating a dead player, so there is no track to put them back on. That
 /// asymmetry is why the two are reported separately and only one of them is ever recoverable.
 pub fn orphaned_damage(
-    demo: &[u8],
-    index: &DemoIndex,
+    events: Vec<GameEvent>,
     shooter_entity: i32,
     shot_ticks: &[i32],
     window: i32,
-) -> Result<Vec<OrphanedDamage>> {
-    let events = game_events(demo, index, &DAMAGE_EVENTS)?;
+) -> Vec<OrphanedDamage> {
     let mut orphans = Vec::new();
     for event in events {
         let Some(attacker) = event.int("attacker_pawn") else {
@@ -1098,7 +943,7 @@ pub fn orphaned_damage(
             event: event.name,
         });
     }
-    Ok(orphans)
+    orphans
 }
 
 /// One decal the server told clients to paint.
@@ -1117,32 +962,23 @@ pub struct Decal {
 
 /// Every decal placement in the demo, in frame order.
 pub fn decals(demo: &[u8], index: &DemoIndex) -> Result<Vec<Decal>> {
-    use csgoproto::CMsgPlaceDecalEvent;
+    let mut reader = PacketReader::default();
     let mut found = Vec::new();
     for frame in &index.frames {
-        if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET {
-            continue;
-        }
-        let Some(messages) = packet_messages(demo, frame)? else {
-            continue;
-        };
-        for message in &messages {
-            if message.msg_type != GE_PLACE_DECAL_EVENT {
-                continue;
+        if !matches!(frame.cmd, CMD_PACKET | CMD_SIGNON_PACKET) { continue; }
+        reader.visit(demo, frame, false, |kind| kind == GE_PLACE_DECAL_EVENT, |_, bytes| {
+            if let Ok(decal) = CMsgPlaceDecalEvent::decode(bytes) {
+                if let Some(position) = &decal.position {
+                    found.push(Decal {
+                        frame: frame.index,
+                        tick: frame.tick(),
+                        position: [position.x(), position.y(), position.z()],
+                        entity_handle: decal.entityhandle(),
+                    });
+                }
             }
-            let Ok(decal) = CMsgPlaceDecalEvent::decode(message.payload.as_slice()) else {
-                continue;
-            };
-            let Some(position) = &decal.position else {
-                continue;
-            };
-            found.push(Decal {
-                frame: frame.index,
-                tick: frame.tick(),
-                position: [position.x(), position.y(), position.z()],
-                entity_handle: decal.entityhandle(),
-            });
-        }
+            Ok(())
+        })?;
     }
     Ok(found)
 }
@@ -1183,6 +1019,35 @@ pub fn ray_offset(origin: [f32; 3], direction: [f32; 3], point: [f32; 3]) -> Opt
         + (point[2] - closest[2]).powi(2))
     .sqrt();
     Some((offset, along))
+}
+
+#[test]
+fn input_range_decodes_prior_baselines_without_emitting_them() {
+    use crate::frame::{frame_header, MAGIC};
+    use csgoproto::{CDemoPacket, CMsgServerUserCmd};
+
+    let mut demo = MAGIC.to_vec();
+    demo.resize(16, 0);
+    for tick in [10, 11] {
+        let payload = CsvcMsgUserCommands {
+            commands: vec![CMsgServerUserCmd {
+                player_slot: Some(3),
+                data: (tick == 10).then(|| vec![0x48, 0].into()),
+                delta_data: (tick == 11).then(|| vec![0x48, 1].into()),
+                ..Default::default()
+            }],
+        }.encode_to_vec();
+        let data = bitwriter::write_messages(&[NetMessage { msg_type: SVC_USER_CMDS, payload }]);
+        let packet = CDemoPacket { data: Some(data.into()) }.encode_to_vec();
+        demo.extend(frame_header(CMD_PACKET, false, tick, packet.len() as u32));
+        demo.extend(packet);
+    }
+    let index = DemoIndex::build(&demo).unwrap();
+    let mut seen = Vec::new();
+    visit_inputs(&demo, &index, 11, 11, |tick, slot, cmd| {
+        seen.push((tick, slot, cmd.left_hand_desired));
+    }).unwrap();
+    assert_eq!(seen, [(11, 3, Some(true))]);
 }
 
 #[cfg(test)]

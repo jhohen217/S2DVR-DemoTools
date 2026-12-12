@@ -303,14 +303,14 @@ fn convert_demo(
 	let map = map_file(input_path)?;
 	let demo = Demo::parse(&map).with_context(|| format!("parse {}", input_path.display()))?;
 
+	let patch = demo::patch_version(&demo)?;
 	if let Some(server) = map_version::server(&demo)? {
 		anyhow::ensure!(
-			server as i32 == demo::patch_version(&demo)?,
+			server as i32 == patch,
 			"header and server protocol differ. Use the original input instead of a map playback copy"
 		);
 	}
 	let total_start = Instant::now();
-	let patch = demo::patch_version(&demo)?;
 	if patch >= convert::TARGET_PATCH as i32 {
 		let verify_elapsed = if options.verify == Verify::On {
 			let start = Instant::now();
@@ -408,6 +408,10 @@ fn check_structure(demo: &Demo<'_>) -> Result<()> {
 
 /// Shared conversion for the MIT trimmer, receipt writer, and sibling process.
 fn convert_clip(input: &[u8], threads: usize) -> Result<Vec<u8>> {
+	Ok(convert_clip_bytes(input, threads)?.into_owned())
+}
+
+fn convert_clip_bytes(input: &[u8], threads: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
 	let demo = Demo::parse(input)?;
 	let patch = demo::patch_version(&demo)?;
 	if let Some(server) = map_version::server(&demo)? {
@@ -415,7 +419,7 @@ fn convert_clip(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 	}
 	if patch >= convert::TARGET_PATCH as i32 {
 		check_structure(&demo)?;
-		return Ok(input.to_vec());
+		return Ok(input.into());
 	}
 	let writer = std::io::Cursor::new(Vec::with_capacity(input.len()));
 	let (writer, _) = convert::upgrade(&demo, writer, Verify::On, threads, &mut |_| {})?;
@@ -423,7 +427,7 @@ fn convert_clip(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 	let result = Demo::parse(&bytes)?;
 	convert::check_output(&demo, &result)?;
 	check_structure(&result)?;
-	Ok(bytes)
+	Ok(bytes.into())
 }
 
 fn convert_one_text(
@@ -846,7 +850,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 				use std::io::Read;
 				let mut input = Vec::new();
 				std::io::stdin().lock().read_to_end(&mut input)?;
-				let output = convert_clip(&input, threads.get())?;
+				let output = convert_clip_bytes(&input, threads.get())?;
 				std::io::stdout().lock().write_all(&output)?;
 			}
 		}

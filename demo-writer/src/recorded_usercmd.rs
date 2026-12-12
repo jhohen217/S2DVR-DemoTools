@@ -1,18 +1,9 @@
-//! Shared original full/delta command decoder. Caller owns per-slot baselines.
-use csgoproto::CsgoUserCmdPb;
-use prost::Message;
-
-pub fn decode_recorded_usercmd(baseline:Option<&CsgoUserCmdPb>,full:Option<&[u8]>,delta:Option<&[u8]>)->Option<CsgoUserCmdPb> {
-    let mut next=if let Some(bytes)=full { CsgoUserCmdPb::decode(bytes).ok() }
-        else if delta.is_some() { baseline.cloned() } else { return None; };
-    if let Some(bytes)=delta {
-        next=next.as_ref().and_then(|base|parser::second_pass::usercmd_delta::apply_delta(base,bytes));
-    }
-    next
-}
+pub use parser::second_pass::usercmd_delta::decode_recorded_usercmd;
 
 #[cfg(test)] mod tests {
     use super::*;
+    use csgoproto::CsgoUserCmdPb;
+    use prost::Message;
     #[test] fn ordered_lifecycle_command_golden_full_and_delta_bytes() {
         let full=[0x48,0x00]; let delta=[0x48,0x01];
         let decoded=decode_recorded_usercmd(None,Some(&full),None).unwrap();

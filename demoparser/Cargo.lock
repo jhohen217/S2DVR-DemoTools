@@ -1380,6 +1380,7 @@ dependencies = [
  "flate2",
  "httpdate",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

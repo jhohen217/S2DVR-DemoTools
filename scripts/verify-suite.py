@@ -65,6 +65,12 @@ def main():
                 elif left != right:
                     raise RuntimeError(f'Injected light differs at {left["path"]}')
         outputs = ["combined.dem", "writer.dem", "converted.dem", "receipt/candidate.dem"]
+        # Exercise the binary pipe with both a legacy clip and a verified pass-through.
+        for name in ("raw.dem", "converted.dem"):
+            output = f"pipe-{name}"
+            with (folder / name).open("rb") as src, (folder / output).open("wb") as dst:
+                subprocess.run([upgrade, "convert-stdio", "2"], cwd=folder, check=True, stdin=src, stdout=dst)
+            outputs.append(output)
         if args.baseline:
             baseline = args.baseline.resolve()
             run(baseline, *trim, "-o", "reference.dem")

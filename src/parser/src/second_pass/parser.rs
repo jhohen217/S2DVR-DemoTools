@@ -33,7 +33,7 @@ use prost::Message;
 use snap::raw::decompress_len;
 use snap::raw::Decoder as SnapDecoder;
 
-use super::usercmd_delta::apply_delta;
+use super::usercmd_delta::decode_server_command;
 use super::variants::{InputHistory, UserCmdSubtickMove};
 
 const OUTER_BUF_DEFAULT_LEN: usize = 400_000;
@@ -286,54 +286,46 @@ impl<'a> SecondPassParser<'a> {
             let kind = NetMessageType::from(msg_type as i32);
             self.current_network_message_index = network_message_index;
             network_message_index = network_message_index.saturating_add(1);
-            if !self.parse_projectiles && !self.parse_usercmd && kind == svc_UserCmds {
-                bitreader.skip_bytes(size)?;
-                continue;
-            }
-            if buf.len() < size as usize {
-                buf.resize(size as usize, 0)
-            }
-            bitreader.read_n_bytes_mut(size as usize, buf)?;
-            let msg_bytes = &buf[..size as usize];
-            if self.parse_projectiles {
-                self.capture_audio_message(msg_type, msg_bytes)?;
-            }
             let ok = match kind {
-                svc_PacketEntities => {
-                    if should_parse_entities {
-                        let _pt = prof_on().then(std::time::Instant::now);
-                        self.parse_packet_ents(msg_bytes, is_fullpacket)?;
-                        if let Some(t) = _pt {
-                            PROF_ENTS_NS.with(|c| c.set(c.get() + t.elapsed().as_nanos() as u64));
-                        }
-                        if !is_fullpacket {
-                            let _ct = prof_on().then(std::time::Instant::now);
-                            self.collect_entities();
-                            if let Some(t) = _ct {
-                                PROF_COLLECT_NS.with(|c| c.set(c.get() + t.elapsed().as_nanos() as u64));
-                            }
+                svc_PacketEntities if should_parse_entities => {
+                    let _pt = prof_on().then(std::time::Instant::now);
+                    self.parse_packet_ents(bitreader.read_payload(size as usize, buf)?, is_fullpacket)?;
+                    if let Some(t) = _pt {
+                        PROF_ENTS_NS.with(|c| c.set(c.get() + t.elapsed().as_nanos() as u64));
+                    }
+                    if !is_fullpacket {
+                        let _ct = prof_on().then(std::time::Instant::now);
+                        self.collect_entities();
+                        if let Some(t) = _ct {
+                            PROF_COLLECT_NS.with(|c| c.set(c.get() + t.elapsed().as_nanos() as u64));
                         }
                     }
                     Ok(())
                 }
-                svc_CreateStringTable => self.parse_create_stringtable(msg_bytes),
-                svc_UpdateStringTable => self.update_string_table(msg_bytes),
-                svc_ServerInfo => self.parse_server_info(msg_bytes),
-                CS_UM_SendPlayerItemDrops => self.parse_item_drops(msg_bytes),
-                CS_UM_EndOfMatchAllPlayersData => self.parse_player_end_msg(msg_bytes),
-                UM_SayText2 => self.create_custom_event_chat_message(msg_bytes),
-                UM_SayText => self.create_custom_event_server_message(msg_bytes),
-                net_SetConVar => self.create_custom_event_parse_convars(msg_bytes),
-                CS_UM_PlayerStatsUpdate => self.parse_player_stats_update(msg_bytes),
-                CS_UM_ServerRankUpdate => self.create_custom_event_rank_update(msg_bytes),
-                net_Tick => self.parse_net_tick(msg_bytes),
-                svc_ClearAllStringTables => self.clear_stringtables(),
-                svc_VoiceData => self.parse_voice_data(msg_bytes),
-                GE_Source1LegacyGameEvent => self.parse_game_event(msg_bytes, &mut wrong_order_events),
-                svc_UserCmds => self.parse_user_cmd(msg_bytes, is_fullpacket),
-                GE_FireBulletsId => self.create_custom_event_fire_bullets(msg_bytes),
-                GE_PlayerBulletHitId => self.create_custom_event_player_bullet_hit(msg_bytes),
-                _ => Ok(()),
+                svc_CreateStringTable => self.parse_create_stringtable(bitreader.read_payload(size as usize, buf)?),
+                svc_UpdateStringTable => self.update_string_table(bitreader.read_payload(size as usize, buf)?),
+                svc_ServerInfo => self.parse_server_info(bitreader.read_payload(size as usize, buf)?),
+                CS_UM_SendPlayerItemDrops => self.parse_item_drops(bitreader.read_payload(size as usize, buf)?),
+                CS_UM_EndOfMatchAllPlayersData => self.parse_player_end_msg(bitreader.read_payload(size as usize, buf)?),
+                UM_SayText2 => self.create_custom_event_chat_message(bitreader.read_payload(size as usize, buf)?),
+                UM_SayText => self.create_custom_event_server_message(bitreader.read_payload(size as usize, buf)?),
+                net_SetConVar => self.create_custom_event_parse_convars(bitreader.read_payload(size as usize, buf)?),
+                CS_UM_PlayerStatsUpdate => self.parse_player_stats_update(bitreader.read_payload(size as usize, buf)?),
+                CS_UM_ServerRankUpdate => self.create_custom_event_rank_update(bitreader.read_payload(size as usize, buf)?),
+                net_Tick => self.parse_net_tick(bitreader.read_payload(size as usize, buf)?),
+                svc_ClearAllStringTables => {
+                    bitreader.skip_bytes(size)?;
+                    self.clear_stringtables()
+                }
+                svc_VoiceData => self.parse_voice_data(bitreader.read_payload(size as usize, buf)?),
+                GE_Source1LegacyGameEvent => self.parse_game_event(bitreader.read_payload(size as usize, buf)?, &mut wrong_order_events),
+                svc_UserCmds if self.parse_usercmd => self.parse_user_cmd(bitreader.read_payload(size as usize, buf)?, is_fullpacket),
+                GE_FireBulletsId => self.create_custom_event_fire_bullets(bitreader.read_payload(size as usize, buf)?),
+                GE_PlayerBulletHitId => self.create_custom_event_player_bullet_hit(bitreader.read_payload(size as usize, buf)?),
+                _ if self.parse_projectiles && super::audio::is_audio_message(msg_type) => {
+                    self.capture_audio_message(msg_type, bitreader.read_payload(size as usize, buf)?)
+                }
+                _ => bitreader.skip_bytes(size),
             };
             ok?;
         }
@@ -360,27 +352,11 @@ impl<'a> SecondPassParser<'a> {
             if player_slot < 0 || (is_fullpacket && self.usercmd_baselines.contains_key(&player_slot)) {
                 continue;
             }
-            let data = cmd.data.as_ref().filter(|data| !data.is_empty());
-            let delta_data = cmd.delta_data.as_ref().filter(|data| !data.is_empty());
-            let mut next = if let Some(data) = data {
-                match CsgoUserCmdPb::decode(data.as_ref()) {
-                    Ok(command) => Some(command),
-                    Err(_) => continue,
-                }
-            } else if delta_data.is_some() {
-                self.usercmd_baselines.get(&player_slot).cloned()
-            } else {
+            let Some(next) = decode_server_command(self.usercmd_baselines.get(&player_slot), &cmd) else {
                 continue;
             };
-
-            if let Some(delta_data) = delta_data {
-                next = next.as_ref().and_then(|baseline| apply_delta(baseline, delta_data.as_ref()));
-            }
-            let Some(next) = next else {
-                continue;
-            };
-            self.usercmd_baselines.insert(player_slot, next.clone());
             self.apply_user_cmd(&next);
+            self.usercmd_baselines.insert(player_slot, next);
         }
         Ok(())
     }

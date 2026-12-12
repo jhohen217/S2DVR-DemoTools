@@ -250,62 +250,58 @@ impl MessageSchema {
     }
 }
 
-fn sanitize_message(mut bytes: &[u8], schema: MessageSchema) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.len());
+/// Most deltas are already legal protobuf. Only materialize a replacement
+/// when a reset marker changes this message or the length of a nested one.
+fn sanitize_message(input: &[u8], schema: MessageSchema) -> Option<std::borrow::Cow<'_, [u8]>> {
+    use std::borrow::Cow;
+    let mut bytes = input;
+    let mut copied = 0;
+    let mut out = Vec::new();
     while !bytes.is_empty() {
+        let start = input.len() - bytes.len();
         let key = read_varint(&mut bytes)?;
         let field = key >> 3;
-        let wire_type = (key & 0x07) as u8;
         if field == 0 {
             return None;
         }
-
-        if wire_type == 7 {
-            let normal_wire_type = schema.field_wire_type(field)?;
-            write_varint((field << 3) | u64::from(normal_wire_type), &mut out);
-            schema.write_default(field, normal_wire_type, &mut out)?;
-            continue;
-        }
-
-        write_varint(key, &mut out);
-        match wire_type {
-            0 => {
-                let value = read_varint(&mut bytes)?;
-                write_varint(value, &mut out);
-            }
-            1 => {
-                let (value, rest) = bytes.split_at_checked(8)?;
-                out.extend_from_slice(value);
-                bytes = rest;
-            }
+        match key & 7 {
+            0 => { read_varint(&mut bytes)?; }
+            1 => bytes = bytes.get(8..)?,
             2 => {
                 let length = usize::try_from(read_varint(&mut bytes)?).ok()?;
                 let (value, rest) = bytes.split_at_checked(length)?;
-                let value = if let Some(child) = schema.child(field) {
-                    sanitize_message(value, child)?
-                } else {
-                    value.to_vec()
-                };
-                write_varint(value.len() as u64, &mut out);
-                out.extend_from_slice(&value);
                 bytes = rest;
+                let Some(child) = schema.child(field) else { continue };
+                let Cow::Owned(value) = sanitize_message(value, child)? else { continue };
+                out.extend_from_slice(&input[copied..start]);
+                write_message(field, &value, &mut out);
+                copied = input.len() - bytes.len();
             }
-            5 => {
-                let (value, rest) = bytes.split_at_checked(4)?;
-                out.extend_from_slice(value);
-                bytes = rest;
+            5 => bytes = bytes.get(4..)?,
+            7 => {
+                let wire = schema.field_wire_type(field)?;
+                out.extend_from_slice(&input[copied..start]);
+                write_varint((field << 3) | u64::from(wire), &mut out);
+                schema.write_default(field, wire, &mut out)?;
+                copied = input.len() - bytes.len();
             }
             _ => return None,
         }
     }
-    Some(out)
+    if copied == 0 {
+        return Some(Cow::Borrowed(input));
+    }
+    out.extend_from_slice(&input[copied..]);
+    Some(Cow::Owned(out))
 }
 
-fn decode_repeated<M>(payloads: &[prost::bytes::Bytes], schema: MessageSchema, baseline: &[M]) -> Option<Vec<M>>
-where
-    M: Message + Default + Clone,
-{
-    let mut messages = baseline.to_vec();
+// The caller owns a private candidate. A malformed list discards that candidate
+// and leaves the last good per-slot baseline untouched.
+fn decode_repeated<M: Message + Default>(
+    payloads: &[prost::bytes::Bytes],
+    schema: MessageSchema,
+    messages: &mut Vec<M>,
+) -> Option<()> {
     for payload in payloads {
         let mut bytes = payload.as_ref();
         if bytes.is_empty() {
@@ -334,11 +330,11 @@ where
             let length = usize::try_from(read_varint(&mut bytes)?).ok()?;
             let (message, rest) = bytes.split_at_checked(length)?;
             let message = sanitize_message(message, schema)?;
-            messages[index].merge(message.as_slice()).ok()?;
+            messages[index].merge(message.as_ref()).ok()?;
             bytes = rest;
         }
     }
-    Some(messages)
+    Some(())
 }
 
 fn replace_if_some<T>(target: &mut Option<T>, value: Option<T>) {
@@ -498,15 +494,41 @@ pub fn encode_exact_delta(baseline: &CsgoUserCmdPb, next: &CsgoUserCmdPb) -> Opt
     (apply_delta(baseline, &delta)?.encode_to_vec() == wanted).then_some(delta)
 }
 
+/// Decode the full command when supplied, then apply any delta to that
+/// command. A bad full message must never fall back to the previous command.
+pub fn decode_recorded_usercmd(
+    baseline: Option<&CsgoUserCmdPb>,
+    full: Option<&[u8]>,
+    delta: Option<&[u8]>,
+) -> Option<CsgoUserCmdPb> {
+    let Some(bytes) = full else { return apply_delta(baseline?, delta?) };
+    let command = CsgoUserCmdPb::decode(bytes).ok()?;
+    match delta {
+        Some(bytes) => merge_delta(command, bytes),
+        None => Some(command),
+    }
+}
+
+pub fn decode_server_command(
+    baseline: Option<&CsgoUserCmdPb>,
+    cmd: &csgoproto::CMsgServerUserCmd,
+) -> Option<CsgoUserCmdPb> {
+    decode_recorded_usercmd(
+        baseline,
+        cmd.data.as_deref().filter(|bytes| !bytes.is_empty()),
+        cmd.delta_data.as_deref().filter(|bytes| !bytes.is_empty()),
+    )
+}
+
 /// Apply a complete command delta, preserving omitted list and nested fields.
 pub fn apply_delta(baseline: &CsgoUserCmdPb, delta_data: &[u8]) -> Option<CsgoUserCmdPb> {
-    let sanitized = sanitize_message(delta_data, MessageSchema::CsgoUserCmd)?;
-    let delta = DeltaCsgoUserCmdPb::decode(sanitized.as_slice()).ok()?;
-    let mut next = baseline.clone();
+    merge_delta(baseline.clone(), delta_data)
+}
 
-    if !delta.input_history_delta.is_empty() {
-        next.input_history = decode_repeated(&delta.input_history_delta, MessageSchema::InputHistory, &next.input_history)?;
-    }
+fn merge_delta(mut next: CsgoUserCmdPb, delta_data: &[u8]) -> Option<CsgoUserCmdPb> {
+    let sanitized = sanitize_message(delta_data, MessageSchema::CsgoUserCmd)?;
+    let delta = DeltaCsgoUserCmdPb::decode(sanitized.as_ref()).ok()?;
+    decode_repeated(&delta.input_history_delta, MessageSchema::InputHistory, &mut next.input_history)?;
     replace_if_some(&mut next.attack1_start_history_index, delta.attack1_start_history_index);
     replace_if_some(&mut next.attack2_start_history_index, delta.attack2_start_history_index);
     replace_if_some(&mut next.left_hand_desired, delta.left_hand_desired);
@@ -540,9 +562,7 @@ pub fn apply_delta(baseline: &CsgoUserCmdPb, delta_data: &[u8]) -> Option<CsgoUs
         if let Some(notes) = delta_base.execution_notes {
             base.execution_notes = Some(CBaseUserCmdExecutionNotes::decode(notes).ok()?);
         }
-        if !delta_base.subtick_moves_delta.is_empty() {
-            base.subtick_moves = decode_repeated(&delta_base.subtick_moves_delta, MessageSchema::SubtickMove, &base.subtick_moves)?;
-        }
+        decode_repeated(&delta_base.subtick_moves_delta, MessageSchema::SubtickMove, &mut base.subtick_moves)?;
     }
 
     Some(next)
@@ -552,6 +572,15 @@ pub fn apply_delta(baseline: &CsgoUserCmdPb, delta_data: &[u8]) -> Option<CsgoUs
 mod tests {
     use super::*;
     use csgoproto::{CBaseUserCmdPb, CsgoInputHistoryEntryPb, CSubtickMoveStep};
+
+    #[test]
+    fn ordinary_wire_is_borrowed_and_full_plus_delta_needs_no_history() {
+        let full = [0x48, 0];
+        assert!(matches!(sanitize_message(&full, MessageSchema::CsgoUserCmd), Some(std::borrow::Cow::Borrowed(_))));
+        let merged = decode_recorded_usercmd(None, Some(&full), Some(&[0x48, 1])).unwrap();
+        assert_eq!(merged.left_hand_desired, Some(true));
+        assert!(decode_recorded_usercmd(Some(&merged), Some(&[0xff]), Some(&full)).is_none());
+    }
 
     #[test]
     fn encode_exact_delta_roundtrips_mixed_input() {

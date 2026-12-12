@@ -17,8 +17,9 @@ tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 flate2 = "1"
 zstd = "0.13"
-sha2 = "0.10"
+ring = "0.17"
 httpdate = "1"
 
 [dev-dependencies]
+sha2 = "0.10"
 tokio = { version = "1", features = ["test-util", "net"] }

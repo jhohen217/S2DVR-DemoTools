@@ -32,6 +32,30 @@ use std::sync::Arc;
 
 pub const HEADER_ENDS_AT_BYTE: usize = 16;
 
+fn header_end(bytes: &[u8]) -> Result<usize, DemoParserError> {
+    if bytes.len() < HEADER_ENDS_AT_BYTE {
+        return Err(DemoParserError::OutOfBytesError);
+    }
+    match &bytes[..8] {
+        b"PBDEMS2\0" => Ok(HEADER_ENDS_AT_BYTE),
+        b"HL2DEMO\0" => Err(DemoParserError::Source1DemoError),
+        _ => Err(DemoParserError::UnknownFile),
+    }
+}
+
+#[test]
+fn header_checks_length_and_raw_magic_before_parsing_frames() {
+    let mut bytes = [0xff; HEADER_ENDS_AT_BYTE];
+    assert!(matches!(header_end(&bytes), Err(DemoParserError::UnknownFile)));
+    bytes[..8].copy_from_slice(b"HL2DEMO\0");
+    assert!(matches!(header_end(&bytes), Err(DemoParserError::Source1DemoError)));
+    bytes[..8].copy_from_slice(b"PBDEMS2\0");
+    for n in 0..HEADER_ENDS_AT_BYTE {
+        assert!(matches!(header_end(&bytes[..n]), Err(DemoParserError::OutOfBytesError)));
+    }
+    assert_eq!(header_end(&bytes).unwrap(), HEADER_ENDS_AT_BYTE);
+}
+
 pub struct ParserThreadInput<'a> {
     pub offset: usize,
     pub settings: &'a ParserInputs<'a>,
@@ -82,7 +106,7 @@ pub struct Frame {
 
 impl<'a> FirstPassParser<'a> {
     pub fn parse_header_only(&mut self, demo_bytes: &'a [u8]) -> Result<AHashMap<String, String>, DemoParserError> {
-        self.handle_short_header(demo_bytes.len(), &demo_bytes[..HEADER_ENDS_AT_BYTE])?;
+        self.ptr = header_end(demo_bytes)?;
         let frame = self.read_frame(demo_bytes)?;
         let bytes = self.slice_packet_bytes(demo_bytes, frame.size)?;
         if frame.demo_cmd != EDemoCommands::DemFileHeader {
@@ -92,7 +116,7 @@ impl<'a> FirstPassParser<'a> {
         Ok(self.header.clone())
     }
     pub fn parse_demo(&mut self, demo_bytes: &'a [u8], exit_early: bool) -> Result<FirstPassOutput<'_>, DemoParserError> {
-        self.handle_short_header(demo_bytes.len(), &demo_bytes[..HEADER_ENDS_AT_BYTE])?;
+        self.ptr = header_end(demo_bytes)?;
         let mut reuseable_buffer = vec![0_u8; 100_000];
         // Loop that goes trough the entire file
         loop {
@@ -381,27 +405,30 @@ impl<'a> FirstPassParser<'a> {
         let data = demo_packet_data(bytes).map_err(|_| DemoParserError::MalformedMessage)?;
         let mut bitreader = Bitreader::new(&data);
 
+        let mut scratch = Vec::new();
         while bitreader.bits_remaining().unwrap_or(0) > 8 {
             let msg_type = bitreader.read_u_bit_var()?;
             let size = bitreader.read_varint()?;
-            let msg_bytes = bitreader.read_n_bytes(size as usize)?;
-
             let source_order = self.next_stringtable_order();
             match NetMessageType::from(msg_type as i32) {
-                svc_CreateStringTable => self.anim_context.create(&msg_bytes, self.tick, source_order),
-                svc_UpdateStringTable => self.anim_context.update(&msg_bytes, self.tick, source_order),
-                svc_ClearAllStringTables => self.anim_context.clear_all(self.tick, source_order),
-                _ => {}
+                svc_CreateStringTable => {
+                    let payload = bitreader.read_payload(size as usize, &mut scratch)?;
+                    self.anim_context.create(payload, self.tick, source_order);
+                    self.parse_create_stringtable(payload)?;
+                }
+                svc_UpdateStringTable => {
+                    let payload = bitreader.read_payload(size as usize, &mut scratch)?;
+                    self.anim_context.update(payload, self.tick, source_order);
+                    self.update_string_table(payload)?;
+                }
+                svc_ClearAllStringTables => {
+                    bitreader.skip_bytes(size)?;
+                    self.anim_context.clear_all(self.tick, source_order);
+                    self.clear_stringtables()?;
+                }
+                GE_Source1LegacyGameEventList => self.parse_game_event_list(bitreader.read_payload(size as usize, &mut scratch)?)?,
+                _ => bitreader.skip_bytes(size)?,
             }
-
-            let ok = match NetMessageType::from(msg_type as i32) {
-                GE_Source1LegacyGameEventList => self.parse_game_event_list(&msg_bytes),
-                svc_CreateStringTable => self.parse_create_stringtable(&msg_bytes),
-                svc_UpdateStringTable => self.update_string_table(&msg_bytes),
-                svc_ClearAllStringTables => self.clear_stringtables(),
-                _ => Ok(()),
-            };
-            ok?
         }
         Ok(())
     }
@@ -434,48 +461,7 @@ impl<'a> FirstPassParser<'a> {
         self.header.insert("addons".to_string(), header.addons().to_string());
         Ok(())
     }
-    fn handle_short_header(&mut self, _file_len: usize, bytes: &[u8]) -> Result<(), DemoParserError> {
-        if bytes.len() < 16 {
-            return Err(DemoParserError::OutOfBytesError);
-        }
-        match std::str::from_utf8(&bytes[..8]) {
-            Ok(magic) => match magic {
-                "PBDEMS2\0" => {}
-                "HL2DEMO\0" => {
-                    return Err(DemoParserError::Source1DemoError);
-                }
-                _ => {
-                    return Err(DemoParserError::UnknownFile);
-                }
-            },
-            Err(_) => {}
-        };
-        // hmmmm not sure where the 18 comes from if the header is only 16?
-        // can be used to check that file ends early
-        let _file_length_expected = match bytes[8..12].try_into() {
-            Err(_) => return Err(DemoParserError::OutOfBytesError),
-            Ok(arr) => u32::from_le_bytes(arr) + 18,
-        };
-        /* Remove for now. Seems to cause too many issues.
 
-        let missing_percentage = 100.0 - (file_len as f32 / file_length_expected as f32 * 100.0);
-        if missing_percentage > 10.0 {
-            return Err(DemoParserError::DemoEndsEarly(format!(
-                "demo ends early. Expected length: {}, file length: {}. Missing: {:.2}%",
-                file_length_expected,
-                file_len,
-                100.0 - (file_len as f32 / file_length_expected as f32 * 100.0),
-            )));
-        }
-        */
-        // seems to be byte offset to where DEM_END command happens. After that comes Spawngroups and fileinfo. odd...
-        let _no_clue_what_this_is = match bytes[8..12].try_into() {
-            Err(_) => return Err(DemoParserError::OutOfBytesError),
-            Ok(arr) => i32::from_le_bytes(arr),
-        };
-        self.ptr = HEADER_ENDS_AT_BYTE;
-        Ok(())
-    }
 
     pub fn parse_class_info(&mut self, bytes: &[u8]) -> Result<(), DemoParserError> {
         let (mut serializers, qf_mapper, p) = self.parse_sendtable()?;

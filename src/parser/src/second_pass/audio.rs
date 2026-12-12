@@ -20,6 +20,14 @@ pub const GE_SOS_SET_SOUND_EVENT_PARAMS: u32 = 210;
 pub const GE_SOS_SET_LIBRARY_STACK_FIELDS: u32 = 211;
 pub const GE_SOS_STOP_SOUND_EVENT_HASH: u32 = 212;
 
+pub(crate) fn is_audio_message(id: u32) -> bool {
+    matches!(
+        id,
+        SVC_SOUNDS | SVC_STOP_SOUND | GE_SOS_START_SOUND_EVENT | GE_SOS_STOP_SOUND_EVENT
+            | GE_SOS_SET_SOUND_EVENT_PARAMS | GE_SOS_SET_LIBRARY_STACK_FIELDS | GE_SOS_STOP_SOUND_EVENT_HASH
+    )
+}
+
 /// A stable source-order key. `demo_frame_offset` names the start of the
 /// enclosing DEM frame in the original byte stream; it does not depend on how
 /// a second pass is chunked. `network_message_index` is the zero-based index

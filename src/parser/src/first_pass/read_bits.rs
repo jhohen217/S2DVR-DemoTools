@@ -12,25 +12,22 @@ pub struct Bitreader<'a> {
     pub bits: u64,
     pub total_bits_left: u32,
 }
+/// Frame commands, ticks and lengths are unsigned 32-bit varints.
+#[inline]
 pub fn read_varint(bytes: &[u8], ptr: &mut usize) -> Result<u32, DemoParserError> {
-    let mut result: u32 = 0;
-    let mut count: u8 = 0;
-    loop {
-        if count >= 5 {
-            return Ok(result as u32);
-        }
-        let b = match bytes.get(*ptr) {
-            Some(b) => *b as u32,
-            None => return Err(DemoParserError::OutOfBytesError),
-        };
+    let mut result = 0;
+    for shift in [0, 7, 14, 21, 28] {
+        let byte = *bytes.get(*ptr).ok_or(DemoParserError::OutOfBytesError)?;
         *ptr += 1;
-        result |= (b & 127) << (7 * count);
-        count += 1;
-        if b & 0x80 == 0 {
-            break;
+        if shift == 28 && byte > 0x0f {
+            return Err(DemoParserError::MalformedMessage);
+        }
+        result |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(result);
         }
     }
-    Ok(result as u32)
+    Err(DemoParserError::MalformedMessage)
 }
 
 impl<'a> Bitreader<'a> {
@@ -184,6 +181,12 @@ impl<'a> Bitreader<'a> {
     /// unaligned payloads. The wire length is in bytes, not bits.
     pub fn skip_bytes(&mut self, len: u32) -> Result<(), DemoParserError> {
         let n = len as usize;
+        self.check_byte_count(n)?;
+        self.pos += n * 8;
+        self.refill();
+        Ok(())
+    }
+    fn check_byte_count(&mut self, n: usize) -> Result<(), DemoParserError> {
         let remaining = self.bits_remaining().unwrap_or(0) / 8;
         if n > remaining {
             return Err(DemoParserError::FailedByteRead(format!(
@@ -191,27 +194,35 @@ impl<'a> Bitreader<'a> {
                 remaining, n,
             )));
         }
-        self.pos += n * 8;
-        self.refill();
         Ok(())
     }
+
     pub fn read_n_bytes(&mut self, n: usize) -> Result<Vec<u8>, DemoParserError> {
-        let mut bytes = vec![0_u8; n];
-        self.read_n_bytes_mut(n, &mut bytes)?;
+        let mut bytes = Vec::new();
+        self.read_payload(n, &mut bytes)?;
         Ok(bytes)
     }
+
+    /// Validate the wire length before growing the reusable packet buffer.
+    pub(crate) fn read_payload<'b>(&mut self, n: usize, buf: &'b mut Vec<u8>) -> Result<&'b [u8], DemoParserError> {
+        self.check_byte_count(n)?;
+        if buf.len() < n {
+            buf.resize(n, 0);
+        }
+        self.copy_bytes(n, buf);
+        Ok(&buf[..n])
+    }
+
     pub fn read_n_bytes_mut(&mut self, n: usize, buf: &mut [u8]) -> Result<(), DemoParserError> {
         if buf.len() < n {
             return Err(DemoParserError::MalformedMessage);
         }
-        let remaining = self.bits_remaining().unwrap_or(0);
-        if n.checked_mul(8).map_or(true, |bits| bits > remaining) {
-            return Err(DemoParserError::FailedByteRead(format!(
-                "Failed to read message/command. bytes left in stream: {}, requested bytes: {}",
-                remaining / 8,
-                n,
-            )));
-        }
+        self.check_byte_count(n)?;
+        self.copy_bytes(n, buf);
+        Ok(())
+    }
+
+    fn copy_bytes(&mut self, n: usize, buf: &mut [u8]) {
         let byte = self.pos >> 3;
         let shift = (self.pos & 7) as u32;
         if shift == 0 {
@@ -225,7 +236,6 @@ impl<'a> Bitreader<'a> {
         }
         self.pos += n * 8;
         self.refill();
-        Ok(())
     }
     pub fn read_ubit_var_fp(&mut self) -> Result<u32, DemoParserError> {
         if self.read_boolean()? {
@@ -367,4 +377,17 @@ mod signed_varint_regressions {
             assert_eq!(reader.read_varint().unwrap(), 42);
         }
     }
+}
+
+#[test]
+fn oversized_payload_never_grows_scratch_or_advances() {
+    let mut reader = Bitreader::new(&[7, 8]);
+    let mut buf = vec![0];
+    let cap = buf.capacity();
+    assert!(reader.read_payload(u32::MAX as usize, &mut buf).is_err());
+    assert!(reader.read_n_bytes(usize::MAX).is_err());
+    assert_eq!(buf.capacity(), cap);
+    assert_eq!(reader.read_payload(1, &mut buf).unwrap(), &[7]);
+    assert!(reader.read_payload(0, &mut buf).unwrap().is_empty());
+    assert_eq!(reader.read_n_bytes(1).unwrap(), [8]);
 }

@@ -939,7 +939,11 @@ fn cmd_suppress(
 
     let demo = map_demo(path)?;
     let index = DemoIndex::build(&demo)?;
-    let shots = suppress::shots(&demo, &index)?;
+    let suppress::SuppressionScan { shots, events, hurt_ids } = if list {
+        suppress::SuppressionScan { shots: suppress::shots(&demo, &index)?, ..Default::default() }
+    } else {
+        suppress::scan_suppression(&demo, &index)?
+    };
     let from_tick = from.unwrap_or(i32::MIN);
     let to_tick = to.unwrap_or(i32::MAX);
 
@@ -1000,7 +1004,7 @@ fn cmd_suppress(
         bail!("entity {entity_index} fired no shots in ticks {from_tick}..{to_tick}");
     }
 
-    let orphans = suppress::orphaned_damage(&demo, &index, entity_index, &shot_ticks, 4)?;
+    let orphans = suppress::orphaned_damage(events, entity_index, &shot_ticks, 4);
     if !orphans.is_empty() {
         println!(
             "{} damage event(s) would be left unexplained:",
@@ -1047,7 +1051,7 @@ fn cmd_suppress(
         impact_window: 4,
         shot_ticks: shot_ticks.iter().copied().collect(),
         drop_impact_effects: true,
-        hurt_event_ids: suppress::event_ids(&demo, &index, &["player_hurt"])?,
+        hurt_event_ids: hurt_ids,
         dropped_sounds: Default::default(),
         clear_attack_input: true,
         clear_all_attack_input: true,
@@ -2057,94 +2061,43 @@ fn cmd_overlay(
 }
 
 fn cmd_inputs(path: &Path, entity: i32, from: i32, to: i32, button: InputButton) -> Result<()> {
-    use prost::Message;
     let demo = map_demo(path)?;
     let index = DemoIndex::build(&demo)?;
     let mut ticks: Vec<(i32, i32, i32, bool, usize)> = Vec::new();
     let mut unbased = 0usize;
     let mut by_slot: std::collections::BTreeMap<(i32, i32), usize> = Default::default();
-    let mut baselines: std::collections::BTreeMap<i32, csgoproto::CsgoUserCmdPb> =
-        std::collections::BTreeMap::new();
-
-    for frame in &index.frames {
-        if frame.cmd != CMD_PACKET && frame.cmd != CMD_SIGNON_PACKET && frame.cmd != CMD_FULL_PACKET
-        {
-            continue;
-        }
-        let tick = frame.tick();
-        if tick < from || tick > to {
-            continue;
-        }
-        let payload = suppress::frame_payload(&demo, frame)?;
-        let messages = if frame.cmd == CMD_FULL_PACKET {
-            match csgoproto::CDemoFullPacket::decode(payload.as_slice())?.packet {
-                Some(packet) => bitwriter::read_messages(packet.data())?,
-                None => continue,
-            }
-        } else {
-            bitwriter::read_messages(csgoproto::CDemoPacket::decode(payload.as_slice())?.data())?
+    suppress::visit_inputs(&demo, &index, from, to, |tick, slot, decoded| {
+        let Some(base) = decoded.base.as_ref() else {
+            unbased += 1;
+            return;
         };
-        for message in messages {
-            if message.msg_type != suppress::SVC_USER_CMDS {
-                continue;
-            }
-            let Ok(msg) = csgoproto::CsvcMsgUserCommands::decode(message.payload.as_slice()) else {
-                continue;
-            };
-            for command in &msg.commands {
-                let slot = command.player_slot();
-                if slot < 0 {
-                    continue;
-                }
-                let full = command.data.as_ref().filter(|d| !d.is_empty());
-                let delta = command.delta_data.as_ref().filter(|d| !d.is_empty());
-                let mut next = if let Some(data) = full {
-                    csgoproto::CsgoUserCmdPb::decode(data.as_ref()).ok()
-                } else if delta.is_some() {
-                    baselines.get(&slot).cloned()
-                } else {
-                    continue;
-                };
-                if let Some(data) = delta {
-                    next = next
-                        .as_ref()
-                        .and_then(|base| suppress::apply_delta(base, data.as_ref()));
-                }
-                let Some(decoded) = next else { continue };
-                baselines.insert(slot, decoded.clone());
-                let Some(base) = decoded.base.as_ref() else {
-                    unbased += 1;
-                    continue;
-                };
-                let mine = suppress::entity_index(base.pawn_entity_handle()) == entity;
-                if entity >= 0 && !mine {
-                    continue;
-                }
-                let mask = button.mask();
-                let held = base
-                    .buttons_pb
-                    .as_ref()
-                    .is_some_and(|b| b.buttonstate1() & mask != 0);
-                let presses = base
-                    .subtick_moves
-                    .iter()
-                    .filter(|step| step.button() & mask != 0)
-                    .count();
-                if held || presses > 0 {
-                    ticks.push((
-                        tick,
-                        slot,
-                        suppress::entity_index(base.pawn_entity_handle()),
-                        held,
-                        presses,
-                    ));
-                    *by_slot
-                        .entry((slot, suppress::entity_index(base.pawn_entity_handle())))
-                        .or_default() += 1;
-                }
-            }
+        let mine = suppress::entity_index(base.pawn_entity_handle()) == entity;
+        if entity >= 0 && !mine {
+            return;
         }
-    }
+        let mask = button.mask();
+        let held = base
+            .buttons_pb
+            .as_ref()
+            .is_some_and(|b| b.buttonstate1() & mask != 0);
+        let presses = base
+            .subtick_moves
+            .iter()
+            .filter(|step| step.button() & mask != 0)
+            .count();
+        if held || presses > 0 {
+            ticks.push((
+                tick,
+                slot,
+                suppress::entity_index(base.pawn_entity_handle()),
+                held,
+                presses,
+            ));
+            *by_slot
+                .entry((slot, suppress::entity_index(base.pawn_entity_handle())))
+                .or_default() += 1;
+        }
+    })?;
 
     println!("file   {}", path.display());
     println!("entity {entity}");
