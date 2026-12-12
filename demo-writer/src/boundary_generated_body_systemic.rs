@@ -2,7 +2,7 @@
 //! Existing generated-body V2 modules and private encoded values are unchanged.
 use super::*;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use crate::upgrader::wire::sha256_upper as sha;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct SystemicBodyGroup {
@@ -27,9 +27,6 @@ pub struct SystemicNativeZeroRestore {
     candidate: String,
     generations: BTreeMap<i32, (u32, u32)>,
     restore_tick: i32,
-}
-fn sha(bytes: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(bytes))
 }
 
 pub fn validate_systemic_body_mapping(

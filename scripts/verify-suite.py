@@ -2,6 +2,7 @@
 import argparse
 import os
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,6 +19,8 @@ def main():
     parser.add_argument("--round", type=int, required=True)
     parser.add_argument("--tools", type=Path, default=Path("dist/windows-x64"))
     parser.add_argument("--baseline", type=Path, help="Previous s2dvr-upgrade.exe for comparison")
+    parser.add_argument("--light", nargs=3, metavar=("DONOR", "ENTITY", "TICK"),
+                        help="Roundtrip a same-schema static light through the upgraded clip")
     args = parser.parse_args()
     tools = args.tools.resolve()
     source = args.match.resolve()
@@ -29,17 +32,38 @@ def main():
         def run(program, *argv):
             subprocess.run([program, *argv], cwd=folder, check=True, stdin=subprocess.DEVNULL)
 
+        writer = tools / "s2dvr-writer.exe"
         upgrade = tools / "s2dvr-upgrade.exe"
         trim = ["trim", source, "--round", str(args.round)]
-        run(tools / "s2dvr-writer.exe", *trim, "-o", "raw.dem")
+        run(writer, *trim, "-o", "raw.dem")
         run(upgrade, *trim, "--upgrade", "-o", "combined.dem")
-        run(tools / "s2dvr-writer.exe", *trim, "--upgrade", "-o", "writer.dem")
+        run(writer, *trim, "--upgrade", "-o", "writer.dem")
         run(tools / "s2dvr-parser.exe", "fetch", "--help")
         run(upgrade, "raw.dem", "--verify", "-o", "converted.dem")
         run(tools / "s2dvr-parser.exe", "upgrade", "raw.dem", "--out", "receipt")
         run(upgrade, "verify", "combined.dem", "--roundtrip-limit", "2000")
         for action in ("snapshot", "inject"):
-            run(tools / "s2dvr-writer.exe", "light", action, "--help")
+            run(writer, "light", action, "--help")
+        if args.light:
+            donor, entity, tick = args.light
+            donor = Path(donor).resolve()
+            run(writer, "light", "snapshot", donor, entity, tick, "donor.json")
+            report = json.loads(subprocess.check_output(
+                [writer, "light", "inject", "combined.dem", donor, "donor.json", "lit.dem"],
+                cwd=folder, stdin=subprocess.DEVNULL))
+            run(writer, "verify", "lit.dem")
+            run(writer, "roundtrip", "lit.dem")
+            run(writer, "light", "snapshot", "lit.dem", str(report["new_entity"]), tick, "readback.json")
+            original, restored = (json.loads((folder / f).read_bytes()) for f in ("donor.json", "readback.json"))
+            for key in ("class_id", "serial", "unknown", "baseline"):
+                if original[key] != restored[key]:
+                    raise RuntimeError(f"Injected light differs in {key}")
+            for left, right in zip(original["fields"], restored["fields"], strict=True):
+                if left["name"] == "m_nHierarchyId":
+                    if left["path"] != right["path"] or right["value"] != f'U32({report["new_entity"]})':
+                        raise RuntimeError("Light hierarchy was not remapped")
+                elif left != right:
+                    raise RuntimeError(f'Injected light differs at {left["path"]}')
         outputs = ["combined.dem", "writer.dem", "converted.dem", "receipt/candidate.dem"]
         if args.baseline:
             baseline = args.baseline.resolve()

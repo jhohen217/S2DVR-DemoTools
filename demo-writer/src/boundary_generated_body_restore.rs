@@ -264,9 +264,8 @@ pub fn borrow_generated_body_native_zero_exit(
     restore_tick: i32,
     proof: &NativeBodyZeroRestore,
 ) -> Result<Vec<ScheduledFieldWrite>> {
-    use sha2::{Digest, Sha256};
     ensure!(
-        format!("{:X}", Sha256::digest(target)) == proof.candidate_sha256,
+        crate::upgrader::wire::sha256_upper(target) == proof.candidate_sha256,
         "native restore proof belongs to another DEM"
     );
     let mut result = Vec::new();

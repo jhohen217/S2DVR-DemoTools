@@ -7,7 +7,7 @@
 //! checked by the shared generated-body reader and scheduler.
 use super::*;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use crate::upgrader::wire::sha256_upper as digest;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct SystemicBodyV5Actor {
@@ -86,9 +86,6 @@ pub struct SystemicBodyV5NativeProof {
     qualified: BTreeSet<(i32, i32, u32, u32)>,
 }
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(bytes))
-}
 
 fn packet_boundary(c: &SystemicBodyV5Contract, tick: i32) -> Option<i32> {
     c.packet_boundaries

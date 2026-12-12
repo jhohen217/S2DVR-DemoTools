@@ -1,5 +1,5 @@
 use parser::first_pass::parser::demo_packet_data;
-use sha2::{Digest, Sha256};
+use crate::upgrader::wire::sha256_upper;
 use std::borrow::Cow;
 
 /// Only the selected checkpoint's table state is needed. Move it out of the builder.
@@ -88,7 +88,7 @@ pub fn light_snapshot(demo: &[u8], idx: &index::DemoIndex, id: i32, tick: i32) -
         }));
     }
     Ok(serde_json::json!({
-        "donor_sha256": format!("{:x}", Sha256::digest(demo)),
+        "donor_sha256": sha256_upper(demo).to_ascii_lowercase(),
         "tick": tick, "entity": id, "class_id": e.class, "class_name": class.name,
         "serial": e.serial, "unknown": e.unknown, "fields": rows,
         "baseline": state.baselines.get(&e.class).map(|b| &b[..]),
@@ -200,7 +200,7 @@ pub fn light_inject(
 ) -> Result<(Vec<u8>, serde_json::Value)> {
     let (mut light, baseline) = parse_snapshot(snap)?;
     ensure!((0..32768).contains(&new_id), "invalid reserved light index");
-    let donor_hash = format!("{:x}", Sha256::digest(donor));
+    let donor_hash = sha256_upper(donor).to_ascii_lowercase();
     ensure!(
         snap["donor_sha256"].as_str() == Some(donor_hash.as_str()),
         "snapshot is not bound to supplied donor; generate it with this tool"

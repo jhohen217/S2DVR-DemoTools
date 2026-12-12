@@ -7,7 +7,7 @@
 //! checked by the shared generated-body reader and scheduler.
 use super::*;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use crate::upgrader::wire::sha256_upper as digest;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct SystemicBodyV4Actor {
@@ -72,9 +72,6 @@ pub struct SystemicBodyV4NativeProof {
     qualified: BTreeSet<(i32, i32, u32, u32)>,
 }
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(bytes))
-}
 
 fn i64_field(v: &Value, key: &str, label: &str) -> Result<i64> {
     v[key]

@@ -54,6 +54,8 @@ python scripts/verify-suite.py match.dem --round 12 --baseline C:\previous\Versi
 
 The optional collection browser can be built from demoparser with `cargo build --release --locked --bin s2dvr-browser`. The older S2R fixture generators are [archived in the original fork](https://github.com/jhohen217/demoparser/tree/ff9e156fca420ed93c6c0165c7fa6f303d8b5cb0/src/demoparser_rust/src/bin). Keep frozen reader fixtures separate from current writer output.
 
+To exercise light injection, add `--light donor.dem ENTITY TICK` to the verification command. Choose a static omni, barn or rect light whose class is unused in the upgraded clip. The donor and clip must share a schema and both contain the requested tick. The check reads back the injected entity and compares its fields, allowing the hierarchy ID to change.
+
 Use [the converter guide](cs2-demo-upgrade/README.md), [S2R format](demoparser/docs/S2R_FORMAT.md), [download settings](demoparser/docs/FACEIT_DOWNLOADS.md) and [source provenance](UPSTREAM.toml) for details. Copy config.ini.example to config.ini only if you want local overrides. Keep credentials, recordings and generated databases outside source control.
 
 ## Source and licenses
