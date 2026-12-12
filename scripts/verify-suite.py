@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--baseline", type=Path, help="Previous s2dvr-upgrade.exe for comparison")
     parser.add_argument("--light", nargs=3, metavar=("DONOR", "ENTITY", "TICK"),
                         help="Roundtrip a same-schema static light through the upgraded clip")
+    parser.add_argument("--weapon-inspect", nargs=2, metavar=("PAWN", "TICK"), type=int,
+                        help="Test a known idle window on the upgraded round")
     args = parser.parse_args()
     tools = args.tools.resolve()
     source = args.match.resolve()
@@ -42,6 +44,17 @@ def main():
         run(upgrade, "raw.dem", "--verify", "-o", "converted.dem")
         run(tools / "s2dvr-parser.exe", "upgrade", "raw.dem", "--out", "receipt")
         run(upgrade, "verify", "combined.dem", "--roundtrip-limit", "2000")
+        if args.weapon_inspect:
+            pawn, tick = map(str, args.weapon_inspect)
+            request = ["weapon-inspect", "combined.dem", "--entity", pawn]
+            run(writer, *request, "--list")
+            for exe, name in ((writer, "edited.dem"), (tools / "s2dvr-parser.exe", "alias.dem")):
+                run(exe, *request, "--tick", tick, "-o", name)
+            edited = digest(folder / "edited.dem")
+            if edited == digest(folder / "combined.dem") or edited != digest(folder / "alias.dem"):
+                raise RuntimeError("Expected identical inspection edits from both entry points")
+            run(writer, "verify", "edited.dem")
+            run(writer, "roundtrip", "edited.dem")
         for action in ("snapshot", "inject"):
             run(writer, "light", action, "--help")
         if args.light:

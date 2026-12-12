@@ -24,6 +24,22 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 
 The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
+## Insert a weapon inspect
+
+Use `weapon-inspect` for a first-person animation in a new demo. CS2 plays it without HLAE. Use the player pawn's entity ID and ticks from the file you are editing. A trimmed round has its own tick coordinates.
+
+```powershell
+.\s2dvr-writer.exe props round.dem --tick 950 --props entity_id,active_weapon_name
+.\s2dvr-writer.exe weapon-inspect round.dem --entity 810 --list
+.\s2dvr-writer.exe weapon-inspect round.dem --entity 810 --tick 950,1500 -o round-inspects.dem
+```
+
+The numbers above are examples. Pick starts inside listed idle windows. The writer resolves the active item, its entity serial and the recorded server clock independently at each start. The default maximum is 320 ticks (five seconds). Use `--duration-ticks 128` for a two-second cap. This caps the animation state, leaving the native animation speed unchanged. A recorded action can end it earlier. The JSON report gives the start and exclusive end of each edit.
+
+Start playback in the player's first-person view before the first edited tick. Jumping straight into an inspect may show idle until another animation starts. This edits recorded playback only. It leaves recorded input, shots and game events intact, so input-based analytics do not see a new button press. Legacy recordings without gameplay animation fields need conversion first. A missing idle transition, a checkpoint, an unsupported item or unavailable server timing can limit the available windows.
+
+The parser executable also accepts `weapon-inspect`. Use `s2dvr-upgrade repair-inspects` for recovering existing input evidence from compatible older conversions.
+
 ## Download FACEIT demos
 
 The Windows package includes FACEIT support in `s2dvr-parser.exe`. Copy `faceit.ini.example` to `faceit.ini` alongside the parser and fill in your own Data API key and Downloads token. Use a writable output location. Your existing credential file is separate from the release.

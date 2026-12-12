@@ -2987,7 +2987,7 @@ pub(crate) fn entity_events_ordinary_and_server_info(
     Ok((events, ordinary_lifecycle, server_info_frames))
 }
 
-fn scan_entity_stream(
+pub(crate) fn scan_entity_stream(
     demo: &[u8],
     idx: &index::DemoIndex,
     entity_id: i32,

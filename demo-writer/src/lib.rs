@@ -14,6 +14,7 @@ mod serverinfo;
 mod suppress;
 pub mod trim;
 mod write;
+pub mod weapon_inspect;
 
 pub use cli::{run_from, run_trim, run_trim_with_converter, verify_demo_file, TrimArgs};
 pub use trim::{

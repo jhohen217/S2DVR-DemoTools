@@ -34,6 +34,25 @@ enum Command {
     /// Experimental same-schema static light snapshots and transfers.
     #[command(subcommand)]
     Light(light_cli::Command),
+    /// Add first-person weapon inspect animations to a new demo, or list idle windows.
+    WeaponInspect {
+        demo: PathBuf,
+        /// Player pawn entity index, as shown by weapon-timeline.
+        #[arg(long)]
+        entity: i32,
+        /// Show available windows in the demo's tick coordinates without writing a file.
+        #[arg(long, conflicts_with_all = ["tick", "output"])]
+        list: bool,
+        /// Start tick(s) in this demo. Repeat or separate with commas.
+        #[arg(long, required_unless_present = "list", value_delimiter = ',')]
+        tick: Vec<i32>,
+        /// Maximum length before returning to idle. Recorded actions take precedence.
+        #[arg(long, default_value_t = 320)]
+        duration_ticks: i32,
+        /// New .dem path. Existing files are never overwritten.
+        #[arg(short, long, required_unless_present = "list")]
+        output: Option<PathBuf>,
+    },
     /// Frame census and structural check of a demo.
     Inspect {
         demo: PathBuf,
@@ -2988,6 +3007,24 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
     let cli = Cli::parse_from(args);
     match &cli.command {
         Command::Light(command) => light_cli::run(command),
+        Command::WeaponInspect { demo, entity, list, tick, duration_ticks, output } => {
+            let source = map_demo(demo)?;
+            if *list {
+                return crate::weapon_inspect::list(&source, *entity);
+            }
+            let dest = output.as_deref().context("missing --output")?;
+            anyhow::ensure!(!dest.try_exists()?, "output must be a new file");
+            anyhow::ensure!(dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("dem")), "output must end in .dem");
+            let (bytes, report) = crate::weapon_inspect::insert(&source, *entity, tick, *duration_ticks)?;
+            let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            std::io::Write::write_all(&mut temp, &bytes)?;
+            temp.as_file().sync_all()?;
+            temp.persist_noclobber(dest)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         Command::Inspect { demo, checkpoints } => cmd_inspect(demo, *checkpoints),
         Command::NetTicks { demo, from, to } => cmd_net_ticks(demo, *from, *to),
         Command::Rounds { demo } => cmd_rounds(demo),

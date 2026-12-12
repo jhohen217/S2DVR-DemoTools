@@ -8,6 +8,12 @@ fn compress_to(out_dir: &Path, name: &str, bytes: &[u8]) {
 }
 
 fn main() {
+    // Unoptimized Windows entity scans can exhaust the default 1 MiB main stack.
+    if env::var("TARGET").is_ok_and(|t| t.ends_with("windows-msvc"))
+        && env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        println!("cargo:rustc-link-arg-bin=s2dvr-writer=/STACK:16777216");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let profiles_dir = Path::new(&manifest_dir).join("tools/upgrader/profiles");

@@ -290,6 +290,8 @@ pub fn print_usage(program_name: &str) {
     eprintln!(
         "                       Delete verified raw source .dem files after registration; archives and published round clips are kept."
     );
+    eprintln!("  weapon-inspect <demo> --entity <pawn> --list");
+    eprintln!("                       List idle windows or use --tick <n> -o <copy.dem> to add an inspect.");
     eprintln!("  trim <demo> --round <n> --output <clip.dem>");
     eprintln!(
         "                       Write one round as a smaller playable demo (use trim --help)."
