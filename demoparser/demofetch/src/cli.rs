@@ -12,7 +12,7 @@ pub enum Mode {
 }
 
 #[derive(Debug, Parser)]
-#[command(about = "Download FACEIT demos locally; optionally trim and parse with Demoparser")]
+#[command(about = "Download FACEIT demos locally; optionally trim and parse with s2dvr-parser")]
 pub struct Args {
     /// Match UUIDs or FACEIT match-room URLs (multiple accepted).
     pub matches: Vec<String>,
@@ -63,7 +63,7 @@ pub struct Args {
     /// Maximum ready demo files passed to each serial parser job.
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=64))]
     pub parse_batch_size: u8,
-    /// Download progress as JSON lines. Parser progress uses Demoparser's existing NDJSON.
+    /// Download progress as JSON lines. Parser progress uses s2dvr-parser's existing NDJSON.
     #[arg(long)]
     pub ndjson: bool,
 }

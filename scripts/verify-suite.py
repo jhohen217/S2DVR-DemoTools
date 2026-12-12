@@ -17,7 +17,7 @@ def main():
     parser.add_argument("match", type=Path)
     parser.add_argument("--round", type=int, required=True)
     parser.add_argument("--tools", type=Path, default=Path("dist/windows-x64"))
-    parser.add_argument("--baseline", type=Path, help="Previous VersionUpgrade.exe for comparison")
+    parser.add_argument("--baseline", type=Path, help="Previous s2dvr-upgrade.exe for comparison")
     args = parser.parse_args()
     tools = args.tools.resolve()
     source = args.match.resolve()
@@ -29,15 +29,18 @@ def main():
         def run(program, *argv):
             subprocess.run([program, *argv], cwd=folder, check=True, stdin=subprocess.DEVNULL)
 
-        upgrade = tools / "VersionUpgrade.exe"
+        upgrade = tools / "s2dvr-upgrade.exe"
         trim = ["trim", source, "--round", str(args.round)]
-        run(tools / "demo-writer.exe", *trim, "-o", "raw.dem")
+        run(tools / "s2dvr-writer.exe", *trim, "-o", "raw.dem")
         run(upgrade, *trim, "--upgrade", "-o", "combined.dem")
+        run(tools / "s2dvr-writer.exe", *trim, "--upgrade", "-o", "writer.dem")
+        run(tools / "s2dvr-parser.exe", "fetch", "--help")
         run(upgrade, "raw.dem", "--verify", "-o", "converted.dem")
-        run(tools / "Demoparser.exe", "upgrade", "raw.dem", "--out", "receipt")
+        run(tools / "s2dvr-parser.exe", "upgrade", "raw.dem", "--out", "receipt")
         run(upgrade, "verify", "combined.dem", "--roundtrip-limit", "2000")
-        run(tools / "light-demo-probe.exe", "--help")
-        outputs = ["combined.dem", "converted.dem", "receipt/candidate.dem"]
+        for action in ("snapshot", "inject"):
+            run(tools / "s2dvr-writer.exe", "light", action, "--help")
+        outputs = ["combined.dem", "writer.dem", "converted.dem", "receipt/candidate.dem"]
         if args.baseline:
             baseline = args.baseline.resolve()
             run(baseline, *trim, "-o", "reference.dem")

@@ -1,4 +1,4 @@
-//! Portable credentials and defaults alongside Demoparser.exe.
+//! Portable credentials and defaults alongside s2dvr-parser.exe.
 use crate::Credentials;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};

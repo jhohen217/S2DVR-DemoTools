@@ -6,7 +6,7 @@ description = "Tool for writing kill collections from CS:GO demo files to CSV fi
 
 # Disable building the binary by default
 [[bin]]
-name = "kill_collection_writer"
+name = "s2dvr-collection-writer"
 path = "src/main.rs"
 required-features = ["build-binary"]
 

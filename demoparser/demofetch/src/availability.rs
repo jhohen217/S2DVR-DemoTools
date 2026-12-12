@@ -66,26 +66,7 @@ impl FaceitClient {
         cancel: &Cancel,
         callback: &Callback,
     ) -> Result<Vec<Candidate>> {
-        let mut url = Url::parse(&format!("{}/players", self.data_base))?;
-        url.query_pairs_mut()
-            .append_pair("nickname", nickname)
-            .append_pair("game", "cs2");
-        let player: serde_json::Value = self
-            .request(
-                Method::GET,
-                url.as_str(),
-                None,
-                &self.credentials.data_key,
-                "Player lookup",
-                cancel,
-                callback,
-            )
-            .await?
-            .json()
-            .await
-            .map_err(|e| e.without_url())?;
-        let player_id =
-            uuid::Uuid::parse_str(player["player_id"].as_str().context("Missing player_id")?)?;
+        let player_id = self.player_id(nickname, cancel, callback).await?;
         let to = now();
         let from = to.saturating_sub(days as u64 * 86400);
         let mut intervals = vec![(from, to)];
@@ -94,26 +75,17 @@ impl FaceitClient {
             let mut page_items = Vec::new();
             let mut dense = false;
             for offset in (0..=1000).step_by(100) {
-                let endpoint = format!("{}/players/{player_id}/history?game=cs2&from={from}&to={to}&offset={offset}&limit=100", self.data_base);
-                let history: serde_json::Value = self
-                    .request(
-                        Method::GET,
-                        &endpoint,
-                        None,
-                        &self.credentials.data_key,
-                        "Availability history",
-                        cancel,
-                        callback,
-                    )
-                    .await?
-                    .json()
-                    .await
-                    .map_err(|e| e.without_url())?;
-                let items = history["items"]
-                    .as_array()
-                    .context("Missing history items")?;
-                page_items.extend(items.iter().cloned());
-                if items.len() < 100 {
+                let endpoint = format!(
+                    "{}/players/{player_id}/history?game=cs2&from={from}&to={to}&offset={offset}&limit=100",
+                    self.data_base
+                );
+                let mut history = self
+                    .data_json(&endpoint, "Availability history", cancel, callback)
+                    .await?;
+                let items = history["items"].as_array_mut().context("Missing history items")?;
+                let complete = items.len() < 100;
+                page_items.append(items);
+                if complete {
                     break;
                 }
                 dense = offset == 1000;
@@ -179,20 +151,9 @@ impl FaceitClient {
         cancel: &Cancel,
         callback: &Callback,
     ) -> Result<serde_json::Value> {
-        Ok(self
-            .request(
-                Method::GET,
-                &format!("{}/matches/{id}", self.data_base),
-                None,
-                &self.credentials.data_key,
-                "Availability match lookup",
-                cancel,
-                callback,
-            )
-            .await?
-            .json()
+        let endpoint = format!("{}/matches/{id}", self.data_base);
+        self.data_json(&endpoint, "Availability match lookup", cancel, callback)
             .await
-            .map_err(|e| e.without_url())?)
     }
 
     /// A signed URL alone does not prove the stored object still exists. Probe a small range
@@ -214,10 +175,7 @@ impl FaceitClient {
             }
             Err(error) => return Err(error),
         };
-        let Some(urls) = metadata["demo_url"]
-            .as_array()
-            .filter(|urls| !urls.is_empty())
-        else {
+        let Some(urls) = metadata["demo_url"].as_array().filter(|urls| !urls.is_empty()) else {
             return Ok(Availability::Unknown(
                 "Demo URLs absent; not proof of expiry".into(),
             ));
@@ -238,51 +196,29 @@ impl FaceitClient {
                     continue;
                 }
             };
-            let path = if self.monthly_layout {
-                demo_path(output, &candidate.match_id, &metadata, index, format)?
-            } else {
-                output.join(format!(
-                    "{}-demo{}.{}",
-                    candidate.match_id,
-                    index + 1,
-                    format.extension()
-                ))
-            };
+            let path = self.destination(output, &candidate.match_id, &metadata, index, format)?;
             if path.is_file() {
                 let is_valid =
-                    tokio::task::spawn_blocking(move || validate_demo(&path, format).is_ok())
-                        .await?;
+                    tokio::task::spawn_blocking(move || validate_demo(&path, format).is_ok()).await?;
                 if is_valid {
                     saved += 1;
                     continue;
                 }
             }
-            let signed: serde_json::Value = match self
-                .request(
-                    Method::POST,
-                    &self.download_endpoint,
-                    Some(&serde_json::json!({"resource_url":resource})),
-                    &self.credentials.download_token,
-                    "Availability authorization",
-                    cancel,
-                    callback,
-                )
+            let url = match self
+                .signed_url(resource, "Availability authorization", cancel, callback)
                 .await
             {
-                Ok(response) => response.json().await.map_err(|e| e.without_url())?,
+                Ok(url) => url,
                 Err(error) if missing(&error) => continue,
                 Err(error) => return Err(error),
             };
-            let url = signed["payload"]["download_url"]
-                .as_str()
-                .context("Availability signing returned no download_url")?;
-            let mut response = self
-                .cdn_response(url, Some("bytes=0-7"), cancel, callback)
-                .await?;
+            let mut response = match self.cdn_response(&url, Some("bytes=0-7"), cancel, callback).await {
+                Ok(response) => response,
+                Err(error) if missing(&error) => continue,
+                Err(error) => return Err(error),
+            };
             let status = response.status();
-            if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
-                continue;
-            }
             // Access failures and exhausted rate limits must never move the expiry boundary.
             if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
                 return Err(ApiStatus {
@@ -477,13 +413,11 @@ where
         } else {
             n
         };
-        pending = (fringe..end)
-            .find(|i| !observed.contains_key(i))
-            .or_else(|| {
-                // A full queue does not prove older unprobed survivors are gone. Spend remaining
-                // budget on older exceptions rather than leaving useful probe capacity idle.
-                warm.and_then(|warm| (0..warm).find(|i| !observed.contains_key(i)))
-            });
+        pending = (fringe..end).find(|i| !observed.contains_key(i)).or_else(|| {
+            // A full queue does not prove older unprobed survivors are gone. Spend remaining
+            // budget on older exceptions rather than leaving useful probe capacity idle.
+            warm.and_then(|warm| (0..warm).find(|i| !observed.contains_key(i)))
+        });
     }
     let oldest = observed
         .iter()

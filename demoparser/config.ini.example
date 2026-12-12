@@ -76,7 +76,7 @@ autoclose = 0
 # --autoclose: Automatically close the application when processing is complete
 #
 # Example usage:
-# DemoParser.exe path/to/demos --padding all --track-all-players 1
+# s2dvr-parser.exe path/to/demos --padding all --track-all-players 1
 
 [DemoDirectories]
 dir1_path = ./demos

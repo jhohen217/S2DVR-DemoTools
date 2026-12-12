@@ -770,7 +770,7 @@ pub fn run_from(args: &[String]) -> Result<()> {
     }
     if folders.is_empty() {
         bail!(
-            "usage: Demoparser repair-catalog <source-folder> [...] [--output-root <path>] [--max-clips <n>] [--dry-run] [--no-parse-check] [--migrate-only | --backfill-dem-metadata]"
+            "usage: s2dvr-parser repair-catalog <source-folder> [...] [--output-root <path>] [--max-clips <n>] [--dry-run] [--no-parse-check] [--migrate-only | --backfill-dem-metadata]"
         );
     }
     if migrate_only && backfill_metadata_only {

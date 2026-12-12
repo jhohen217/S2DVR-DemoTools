@@ -4,5 +4,5 @@
 
 fn main() {
     println!("This tool is deprecated and no longer functional.");
-    println!("Please use the main Demoparser.exe for all processing.");
+    println!("Please use the main s2dvr-parser.exe for all processing.");
 }

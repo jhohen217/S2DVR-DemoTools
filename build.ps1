@@ -17,9 +17,9 @@ function Invoke-ToolCargo([string]$Project, [string[]]$Arguments) {
     } finally { Pop-Location }
 }
 $projects = [ordered]@{
-    'demoparser' = @('Demoparser')
-    'cs2-demo-upgrade' = @('VersionUpgrade')
-    'demo-writer' = @('demo-writer','light-demo-probe')
+    'demoparser' = @('s2dvr-parser')
+    'cs2-demo-upgrade' = @('s2dvr-upgrade')
+    'demo-writer' = @('s2dvr-writer')
 }
 $files = @()
 foreach ($project in $projects.Keys) {
@@ -33,6 +33,7 @@ foreach ($project in $projects.Keys) {
 if ($Test) {
     Invoke-ToolCargo 'demo-writer' @('test','--locked','--lib')
     Invoke-ToolCargo 'cs2-demo-upgrade' @('test','--locked','--workspace')
+    Invoke-ToolCargo 'demoparser' @('test','--release','--locked','--lib','-p','demofetch')
     Invoke-ToolCargo 'demoparser' @('test','--release','--locked','--lib','-p','demoparser','-p','interface','-p','kill_collection_master')
 }
 New-Item -ItemType Directory -Path $Stage -Force | Out-Null
@@ -45,6 +46,8 @@ $docs = [ordered]@{
     'README.md' = 'README.md'
     'UPSTREAM.toml' = 'UPSTREAM.toml'
     'config.ini.example' = 'demoparser\config.ini.example'
+    'faceit.ini.example' = 'demoparser\faceit.ini.example'
+    'FACEIT_DOWNLOADS.md' = 'demoparser\docs\FACEIT_DOWNLOADS.md'
 }
 foreach ($name in $docs.Keys) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $docs[$name]) -Destination (Join-Path $Stage $name) -Force

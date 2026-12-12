@@ -1,7 +1,7 @@
 use std::{fs, path::Path, process::Command};
 
 fn run(dir: &Path, args: &[&str]) -> std::process::Output {
-	Command::new(env!("CARGO_BIN_EXE_VersionUpgrade"))
+	Command::new(env!("CARGO_BIN_EXE_s2dvr-upgrade"))
 		.current_dir(dir)
 		.args(args)
 		.stdin(std::process::Stdio::null())

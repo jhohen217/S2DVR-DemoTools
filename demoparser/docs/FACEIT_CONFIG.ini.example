@@ -1,4 +1,4 @@
-; Portable all-in-one config: copy as config.ini beside Demoparser.exe.
+; Portable all-in-one config: copy as config.ini beside s2dvr-parser.exe.
 ; Fill the two credentials locally. Downloads API access must be granted by FACEIT.
 [FACEIT]
 DataApiKey =

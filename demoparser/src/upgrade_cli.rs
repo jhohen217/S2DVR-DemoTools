@@ -1,4 +1,4 @@
-//! `Demoparser upgrade` and `Demoparser upgrade-catalog` entry points for hosts like S2DVR.
+//! `s2dvr-parser upgrade` and `s2dvr-parser upgrade-catalog` entry points for hosts like S2DVR.
 
 use anyhow::{anyhow, bail, Context, Result};
 use config::AppConfig;
@@ -31,8 +31,8 @@ struct UpgradeArgs {
 
 fn print_upgrade_usage() {
     println!(
-        "Upgrade CS2 demos from legacy protocols ({MIN_PRE_AG2_PROTOCOL}..{}) to 14155 with the sibling VersionUpgrade binary.\n\n\
-Usage: Demoparser upgrade <input> (--out <dir> | --in-place) [OPTIONS]\n\n\
+        "Upgrade CS2 demos from legacy protocols ({MIN_PRE_AG2_PROTOCOL}..{}) to 14155 with the sibling s2dvr-upgrade binary.\n\n\
+Usage: s2dvr-parser upgrade <input> (--out <dir> | --in-place) [OPTIONS]\n\n\
 Options:\n\
   --out <dir>              Write upgraded demo(s) and receipts to directory\n\
   --in-place               Replace target file(s) atomically after verification\n\
@@ -49,7 +49,7 @@ Options:\n\
 fn print_catalog_upgrade_usage() {
     println!(
         "Upgrade legacy trimmed clips referenced in DuckDB tick_assets catalogs.\n\n\
-Usage: Demoparser upgrade-catalog [<folder>...] [OPTIONS]\n\n\
+Usage: s2dvr-parser upgrade-catalog [<folder>...] [OPTIONS]\n\n\
 Options:\n\
   --output-root <dir>      Override parser_output root from config.ini\n\
   --workers <N>            Worker threads for parallel upgrades\n\
@@ -117,7 +117,7 @@ fn parse_upgrade_args(args: &[String]) -> Result<UpgradeArgs> {
     }
     if parsed.input.is_none() {
         bail!(
-            "usage: Demoparser upgrade <input> (--out <dir> | --in-place) [--workers N] [--skip-existing] [--audit-only] [--ndjson] [--profiles-dir <dir>] [--target-reference <dem>] [--game-dir <dir>]"
+            "usage: s2dvr-parser upgrade <input> (--out <dir> | --in-place) [--workers N] [--skip-existing] [--audit-only] [--ndjson] [--profiles-dir <dir>] [--target-reference <dem>] [--game-dir <dir>]"
         );
     }
     if parsed.in_place && parsed.out.is_some() {

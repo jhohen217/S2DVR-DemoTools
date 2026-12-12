@@ -11,12 +11,8 @@ default = []
 fixture-tests = []
 
 [[bin]]
-name = "demo-writer"
+name = "s2dvr-writer"
 path = "src/main.rs"
-
-[[bin]]
-name = "light-demo-probe"
-path = "src/bin/light-demo-probe.rs"
 
 [dependencies]
 parser = { path = "../src/parser" }

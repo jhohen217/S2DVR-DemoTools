@@ -1,5 +1,5 @@
 //! Verified trim/receipt adapter. The host supplies the converter. MIT-only
-//! consumers use the sibling VersionUpgrade executable over standard I/O.
+//! consumers use the sibling s2dvr-upgrade executable over standard I/O.
 use super::schema::validate_light_probes;
 use super::wire::{event_rows, read_demo_header, sha256_upper};
 use crate::{
@@ -64,7 +64,13 @@ fn external_convert(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 	use std::process::{Command, Stdio};
 	let exe = match std::env::var_os("S2DVR_VERSION_UPGRADE") {
 		Some(p) => PathBuf::from(p),
-		None => std::env::current_exe()?.with_file_name(format!("VersionUpgrade{}", std::env::consts::EXE_SUFFIX)),
+		None => {
+			let current = std::env::current_exe()?;
+			let sibling = |name: &str| current.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+			let preferred = sibling("s2dvr-upgrade");
+			let legacy = sibling("VersionUpgrade");
+			if !preferred.try_exists()? && legacy.is_file() { legacy } else { preferred }
+		}
 	};
 	ensure!(exe.is_absolute(), "S2DVR_VERSION_UPGRADE must be an absolute path");
 	let mut cmd = Command::new(&exe);
@@ -82,7 +88,7 @@ fn external_convert(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 		.spawn()
 		.with_context(|| {
 			format!(
-				"start {} (install VersionUpgrade alongside this tool or set S2DVR_VERSION_UPGRADE)",
+				"start {} (install s2dvr-upgrade alongside this tool or set S2DVR_VERSION_UPGRADE)",
 				exe.display()
 			)
 		})?;
@@ -90,10 +96,10 @@ fn external_convert(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 	let response = child.wait_with_output()?;
 	ensure!(
 		response.status.success(),
-		"VersionUpgrade failed: {}",
+		"s2dvr-upgrade failed: {}",
 		String::from_utf8_lossy(&response.stderr)
 	);
-	sent.context("send source demo to VersionUpgrade")?;
+	sent.context("send source demo to s2dvr-upgrade")?;
 	Ok(response.stdout)
 }
 

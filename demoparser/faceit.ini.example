@@ -1,7 +1,7 @@
-; Copy this to faceit.ini beside Demoparser.exe (including in an S2DVR tools folder).
+; Copy this to faceit.ini beside s2dvr-parser.exe (including in an S2DVR tools folder).
 ; Credentials are read at runtime and never written to download reports.
 [FACEIT]
 DataApiKey =
 DownloadToken =
-DownloadDirectory = D:\
+DownloadDirectory = .\matches
 Concurrency = 3

@@ -19,8 +19,11 @@ use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[path = "light_cli.rs"]
+mod light_cli;
+
 #[derive(ClapParser)]
-#[command(name = "demo-writer", version, about, long_about = None)]
+#[command(name = "s2dvr-writer", version, about, long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -28,6 +31,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Experimental same-schema static light snapshots and transfers.
+    #[command(subcommand)]
+    Light(light_cli::Command),
     /// Frame census and structural check of a demo.
     Inspect {
         demo: PathBuf,
@@ -3084,6 +3090,7 @@ fn run_trim_with_context(args: &TrimArgs, upgrader: Option<crate::upgrader::Upgr
 pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
     let cli = Cli::parse_from(args);
     match &cli.command {
+        Command::Light(command) => light_cli::run(command),
         Command::Inspect { demo, checkpoints } => cmd_inspect(demo, *checkpoints),
         Command::NetTicks { demo, from, to } => cmd_net_ticks(demo, *from, *to),
         Command::Rounds { demo } => cmd_rounds(demo),

@@ -35,7 +35,7 @@ const VERSION: &str = concat!(
 
 #[derive(Parser)]
 #[command(
-	name = "VersionUpgrade",
+	name = "s2dvr-upgrade",
 	version = VERSION,
 	about = "Upgrade and trim CS2 demos",
 	args_conflicts_with_subcommands = true

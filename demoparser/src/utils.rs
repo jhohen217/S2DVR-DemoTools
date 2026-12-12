@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn boolean_flags_never_consume_input_folders() {
-        let args = ["Demoparser", "--trim-collections", "--delete-source-after-trim", "--ndjson",
+        let args = ["s2dvr-parser", "--trim-collections", "--delete-source-after-trim", "--ndjson",
             "D:\\April25", "D:\\December24", "--padding", "all", "--select", "chosen.json"]
             .map(str::to_string);
         let (options, inputs) = parse_arguments(&args);

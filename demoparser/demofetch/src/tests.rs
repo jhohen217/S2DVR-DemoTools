@@ -122,7 +122,9 @@ fn validates_small_archives_and_detects_corruption() {
     ] {
         let path = directory.path().join(format.extension());
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(validate_demo(&path, format).unwrap().0, bytes.len() as u64);
+        let (size, hash) = validate_demo(&path, format).unwrap();
+        assert_eq!(size, bytes.len() as u64);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&bytes)));
         if !matches!(format, DemoFormat::Dem) {
             std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
             assert!(validate_demo(&path, format).is_err());
@@ -703,4 +705,50 @@ async fn remaining_probe_budget_finds_older_exceptions_after_queue_is_full() {
     .unwrap();
     assert_eq!(report.queue, vec!["match-3"]);
     assert_eq!(report.older_unchecked, 0);
+}
+
+#[test]
+fn hash_covers_every_compressed_member() {
+    let directory = tempfile::tempdir().unwrap();
+    for (format, member) in [(DemoFormat::Gzip, gzip()), (DemoFormat::Zstd, zstd())] {
+        let bytes = member.repeat(3);
+        let path = directory.path().join(format.extension());
+        std::fs::write(&path, &bytes).unwrap();
+        let (size, hash) = validate_demo(&path, format).unwrap();
+        assert_eq!(size, bytes.len() as u64);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&bytes)));
+    }
+}
+
+#[tokio::test]
+async fn exhausted_cdn_retries_do_not_start_another_signing_cycle() {
+    let (mut client, server) = mock(|base| vec![
+        json(serde_json::json!({"demo_url":["https://cdn.example/demo.dem"]})),
+        json(serde_json::json!({"payload":{"download_url":format!("{base}/demo")}})),
+        (503, vec![], vec![("Retry-After", "0")]),
+        (503, vec![], vec![("Retry-After", "0")]),
+    ]).await;
+    client.retries = 1;
+    let directory = tempfile::tempdir().unwrap();
+    let result = client.download_match(ID, directory.path(), &cancel(), &callback()).await;
+    assert!(result.error.unwrap().contains("503"));
+    assert_eq!(server.await.unwrap().len(), 4);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn stale_cdn_signature_is_refreshed_once() {
+    let (mut client, server) = mock(|base| vec![
+        json(serde_json::json!({"demo_url":["https://cdn.example/demo.dem"]})),
+        json(serde_json::json!({"payload":{"download_url":format!("{base}/old")}})),
+        (403, vec![], vec![]),
+        json(serde_json::json!({"payload":{"download_url":format!("{base}/fresh")}})),
+        (200, demo_bytes(), vec![]),
+    ]).await;
+    client.retries = 1;
+    let directory = tempfile::tempdir().unwrap();
+    let result = client.download_match(ID, directory.path(), &cancel(), &callback()).await;
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(std::fs::read(&result.files[0].path).unwrap(), demo_bytes());
+    assert_eq!(server.await.unwrap().len(), 5);
 }

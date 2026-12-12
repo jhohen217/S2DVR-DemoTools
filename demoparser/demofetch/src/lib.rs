@@ -10,13 +10,17 @@ pub mod settings;
 pub fn default_report_directory() -> std::path::PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(|root| std::path::PathBuf::from(root).join("ANOMALOUS/jobs/FACEIT"))
-        .unwrap_or_else(|| std::env::current_exe().ok()
-            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| std::path::PathBuf::from(".")).join("logs/FACEIT"))
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("logs/FACEIT")
+        })
 }
 
 use anyhow::{bail, Context, Result};
-use reqwest::{Client, Method, Response, StatusCode, Url};
+use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -47,9 +51,7 @@ impl Credentials {
 
     pub fn validate(&self) -> Result<()> {
         if self.data_key.trim().is_empty() {
-            bail!(
-                "Set [FACEIT] DataApiKey in faceit.ini beside the executable (or FACEIT_API_KEY)"
-            );
+            bail!("Set [FACEIT] DataApiKey in faceit.ini beside the executable (or FACEIT_API_KEY)");
         }
         if self.download_token.trim().is_empty() {
             bail!("Set [FACEIT] DownloadToken in faceit.ini beside the executable (or FACEIT_DOWNLOAD_TOKEN); this token needs Downloads API access");
@@ -157,10 +159,7 @@ pub fn match_id(input: &str) -> Result<String> {
         if host != "faceit.com" && !host.ends_with(".faceit.com") {
             bail!("Match-room URL must belong to faceit.com");
         }
-        let parts: Vec<_> = url
-            .path_segments()
-            .context("Invalid match-room URL")?
-            .collect();
+        let parts: Vec<_> = url.path_segments().context("Invalid match-room URL")?.collect();
         let index = parts
             .iter()
             .position(|part| *part == "room")
@@ -251,8 +250,7 @@ pub fn input_matches(input: &str) -> Result<Vec<InputMatch>> {
             if let Some(&index) = indices.get(&id) {
                 let previous: &mut InputMatch = &mut entries[index];
                 if entry.finished_at.is_some()
-                    && (previous.finished_at.is_none()
-                        || (previous.date_is_hint && !entry.date_is_hint))
+                    && (previous.finished_at.is_none() || (previous.date_is_hint && !entry.date_is_hint))
                 {
                     *previous = entry;
                 }
@@ -353,51 +351,36 @@ impl FaceitClient {
         })
     }
 
-    async fn request(
+    // Build a fresh request per attempt. Only the two API constructors attach credentials.
+    async fn send(
         &self,
-        method: Method,
-        endpoint: &str,
-        body: Option<&serde_json::Value>,
-        token: &str,
+        request: impl Fn() -> reqwest::RequestBuilder,
+        gate: &rate_limit::RateGate,
         operation: &str,
+        signing: bool,
         cancel: &Cancel,
         callback: &Callback,
     ) -> Result<Response> {
         for attempt in 0..=self.retries {
-            check_cancel(cancel)?;
-            if endpoint == self.download_endpoint && self.rate.download_quota_exhausted().await {
+            gate.wait(cancel).await?;
+            if signing && gate.download_quota_exhausted().await {
                 bail!("FACEIT's advertised download quota is exhausted; signing has stopped. Retry after the quota resets.");
             }
-            self.rate.wait(cancel).await?;
-            let mut request = self
-                .api
-                .request(method.clone(), endpoint)
-                .bearer_auth(token);
-            if let Some(body) = body {
-                request = request.json(body);
-            }
             let response = tokio::select! {
-                response = request.send() => response,
+                response = request().send() => response,
                 _ = cancel_wait(cancel) => bail!("Canceled"),
             };
-            if let Ok(response) = &response {
-                self.rate.observe(response.headers()).await;
-            }
-            let wait_seconds = match response {
-                Ok(response) if response.status().is_success() => {
-                    self.rate.success().await;
-                    return Ok(response);
-                }
+            let backoff = Duration::from_secs(1 << attempt);
+            let (delay, limited) = match response {
                 Ok(response) => {
+                    gate.observe(response.headers()).await;
                     let status = response.status();
-                    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-                        return Err(ApiStatus {
-                            operation: operation.into(),
-                            status,
-                        }
-                        .into());
+                    if status.is_success() {
+                        gate.success().await;
+                        return Ok(response);
                     }
-                    if !(status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()) {
+                    let limited = status == StatusCode::TOO_MANY_REQUESTS;
+                    if !limited && !status.is_server_error() {
                         return Err(ApiStatus {
                             operation: operation.into(),
                             status,
@@ -411,36 +394,74 @@ impl FaceitClient {
                             .and_then(|v| v.to_str().ok()),
                         std::time::SystemTime::now(),
                     )
-                    .unwrap_or_else(|| Duration::from_secs(1 << attempt));
-                    self.rate
-                        .defer(delay, status == StatusCode::TOO_MANY_REQUESTS)
-                        .await?;
+                    .unwrap_or(backoff);
                     if attempt == self.retries {
+                        gate.defer(delay, limited).await?;
                         return Err(ApiStatus {
                             operation: operation.into(),
                             status,
                         }
                         .into());
                     }
-                    delay
-                        .as_secs()
-                        .saturating_add(u64::from(delay.subsec_nanos() != 0))
+                    (delay, limited)
                 }
                 Err(error) if attempt == self.retries => return Err(error.without_url().into()),
-                Err(_) => {
-                    let delay = Duration::from_secs(1 << attempt);
-                    self.rate.defer(delay, false).await?;
-                    delay.as_secs()
-                }
+                Err(_) => (backoff, false),
             };
+            gate.defer(delay, limited).await?;
             callback(Event::Retrying {
                 operation: operation.into(),
                 attempt: attempt + 1,
-                wait_seconds,
+                wait_seconds: delay.as_secs() + u64::from(delay.subsec_nanos() != 0),
             });
-            // The next attempt goes through the shared gate; every worker sees the cooldown.
         }
         unreachable!()
+    }
+
+    async fn data_json(
+        &self,
+        url: &str,
+        operation: &str,
+        cancel: &Cancel,
+        callback: &Callback,
+    ) -> Result<serde_json::Value> {
+        let request = || self.api.get(url).bearer_auth(&self.credentials.data_key);
+        Ok(self
+            .send(request, &self.rate, operation, false, cancel, callback)
+            .await?
+            .json()
+            .await
+            .map_err(|e| e.without_url())?)
+    }
+
+    async fn signed_url(
+        &self,
+        resource: &str,
+        operation: &str,
+        cancel: &Cancel,
+        callback: &Callback,
+    ) -> Result<String> {
+        let body = serde_json::json!({"resource_url": resource});
+        let request = || {
+            self.api
+                .post(&self.download_endpoint)
+                .bearer_auth(&self.credentials.download_token)
+                .json(&body)
+        };
+        let mut json: serde_json::Value = self
+            .send(request, &self.rate, operation, true, cancel, callback)
+            .await?
+            .json()
+            .await
+            .map_err(|e| e.without_url())?;
+        match json
+            .get_mut("payload")
+            .and_then(|p| p.get_mut("download_url"))
+            .map(|v| v.take())
+        {
+            Some(serde_json::Value::String(url)) => Ok(url),
+            _ => bail!("Downloads API returned no signed download_url"),
+        }
     }
 
     async fn cdn_response(
@@ -450,62 +471,48 @@ impl FaceitClient {
         cancel: &Cancel,
         callback: &Callback,
     ) -> Result<Response> {
-        for attempt in 0..=self.retries {
-            self.cdn_rate.wait(cancel).await?;
-            let mut request = self.cdn.get(url);
-            if let Some(range) = range {
-                request = request.header("Range", range);
-            }
-            let response = tokio::select! {
-                response = request.send() => response,
-                _ = cancel_wait(cancel) => bail!("Canceled"),
-            };
-            let delay = match response {
-                Ok(response) => {
-                    self.cdn_rate.observe(response.headers()).await;
-                    let status = response.status();
-                    if status != StatusCode::TOO_MANY_REQUESTS && !status.is_server_error() {
-                        if status.is_success() {
-                            self.cdn_rate.success().await;
-                        }
-                        return Ok(response);
-                    }
-                    let delay = rate_limit::retry_after(
-                        response
-                            .headers()
-                            .get("retry-after")
-                            .and_then(|value| value.to_str().ok()),
-                        std::time::SystemTime::now(),
-                    )
-                    .unwrap_or_else(|| Duration::from_secs(1 << attempt));
-                    self.cdn_rate
-                        .defer(delay, status == StatusCode::TOO_MANY_REQUESTS)
-                        .await?;
-                    if attempt == self.retries {
-                        return Err(ApiStatus {
-                            operation: "Demo CDN request".into(),
-                            status,
-                        }
-                        .into());
-                    }
-                    delay
-                }
-                Err(error) if attempt == self.retries => return Err(error.without_url().into()),
-                Err(_) => {
-                    let delay = Duration::from_secs(1 << attempt);
-                    self.cdn_rate.defer(delay, false).await?;
-                    delay
-                }
-            };
-            callback(Event::Retrying {
-                operation: "Demo CDN request".into(),
-                attempt: attempt + 1,
-                wait_seconds: delay
-                    .as_secs()
-                    .saturating_add(u64::from(delay.subsec_nanos() != 0)),
-            });
+        let request = || match range {
+            Some(range) => self.cdn.get(url).header("Range", range),
+            None => self.cdn.get(url),
+        };
+        self.send(
+            request,
+            &self.cdn_rate,
+            "Demo CDN request",
+            false,
+            cancel,
+            callback,
+        )
+        .await
+    }
+
+    async fn player_id(&self, nickname: &str, cancel: &Cancel, callback: &Callback) -> Result<uuid::Uuid> {
+        let mut url = Url::parse(&format!("{}/players", self.data_base))?;
+        url.query_pairs_mut()
+            .append_pair("nickname", nickname)
+            .append_pair("game", "cs2");
+        let player = self
+            .data_json(url.as_str(), "Player lookup", cancel, callback)
+            .await?;
+        let id = player["player_id"]
+            .as_str()
+            .context("FACEIT returned no player_id")?;
+        uuid::Uuid::parse_str(id).context("Invalid player_id returned by FACEIT")
+    }
+
+    fn destination(
+        &self,
+        output: &Path,
+        id: &str,
+        metadata: &serde_json::Value,
+        index: usize,
+        format: DemoFormat,
+    ) -> Result<PathBuf> {
+        if self.monthly_layout {
+            demo_path(output, id, metadata, index, format)
+        } else {
+            Ok(output.join(format!("{id}-demo{}.{}", index + 1, format.extension())))
         }
-        unreachable!()
     }
 
     /// Bounded, paginated recent CS2 history; downloading still resolves each match's real demos.
@@ -516,30 +523,7 @@ impl FaceitClient {
         cancel: &Cancel,
         callback: &Callback,
     ) -> Result<Vec<String>> {
-        let mut url = Url::parse(&format!("{}/players", self.data_base))?;
-        url.query_pairs_mut()
-            .append_pair("nickname", nickname)
-            .append_pair("game", "cs2");
-        let player: serde_json::Value = self
-            .request(
-                Method::GET,
-                url.as_str(),
-                None,
-                &self.credentials.data_key,
-                "Player lookup",
-                cancel,
-                callback,
-            )
-            .await?
-            .json()
-            .await
-            .map_err(|e| e.without_url())?;
-        let player_id = player["player_id"]
-            .as_str()
-            .context("FACEIT returned no player_id")?;
-        // Do not allow server data to inject URL path or query components.
-        let player_id =
-            uuid::Uuid::parse_str(player_id).context("Invalid player_id returned by FACEIT")?;
+        let player_id = self.player_id(nickname, cancel, callback).await?;
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
         let mut offset = 0;
@@ -549,20 +533,9 @@ impl FaceitClient {
                 "{}/players/{player_id}/history?game=cs2&offset={offset}&limit={page_size}",
                 self.data_base
             );
-            let history: serde_json::Value = self
-                .request(
-                    Method::GET,
-                    &endpoint,
-                    None,
-                    &self.credentials.data_key,
-                    "Player history",
-                    cancel,
-                    callback,
-                )
-                .await?
-                .json()
-                .await
-                .map_err(|e| e.without_url())?;
+            let history = self
+                .data_json(&endpoint, "Player history", cancel, callback)
+                .await?;
             let items = history["items"]
                 .as_array()
                 .context("FACEIT returned no history items")?;
@@ -615,20 +588,9 @@ impl FaceitClient {
     ) -> Result<()> {
         let id = match_id(id)?;
         let endpoint = format!("{}/matches/{id}", self.data_base);
-        let metadata: serde_json::Value = self
-            .request(
-                Method::GET,
-                &endpoint,
-                None,
-                &self.credentials.data_key,
-                "Match lookup",
-                cancel,
-                callback,
-            )
-            .await?
-            .json()
-            .await
-            .map_err(|e| e.without_url())?;
+        let metadata = self
+            .data_json(&endpoint, "Match lookup", cancel, callback)
+            .await?;
         let urls = metadata["demo_url"]
             .as_array()
             .context("Demo not ready or unavailable: match has no demo_url array")?;
@@ -639,9 +601,7 @@ impl FaceitClient {
         let mut failures = Vec::new();
         for (index, url) in urls.iter().enumerate() {
             check_cancel(cancel)?;
-            let resource = url
-                .as_str()
-                .context("Invalid demo_url returned by FACEIT")?;
+            let resource = url.as_str().context("Invalid demo_url returned by FACEIT")?;
             if !seen.insert(resource) {
                 continue;
             }
@@ -652,13 +612,8 @@ impl FaceitClient {
                     continue;
                 }
             };
-            let path = if self.monthly_layout {
-                demo_path(output, &id, &metadata, index, format)?
-            } else {
-                output.join(format!("{id}-demo{}.{}", index + 1, format.extension()))
-            };
-            tokio::fs::create_dir_all(path.parent().context("Demo has no destination directory")?)
-                .await?;
+            let path = self.destination(output, &id, &metadata, index, format)?;
+            tokio::fs::create_dir_all(path.parent().context("Demo has no destination directory")?).await?;
             callback(Event::Downloading {
                 match_id: id.clone(),
                 demo: index + 1,
@@ -702,28 +657,22 @@ impl FaceitClient {
         }
         for attempt in 0..=self.retries {
             check_cancel(cancel)?;
-            let response: serde_json::Value = self
-                .request(
-                    Method::POST,
-                    &self.download_endpoint,
-                    Some(&serde_json::json!({"resource_url": resource})),
-                    &self.credentials.download_token,
-                    "Download authorization",
-                    cancel,
-                    callback,
-                )
-                .await?
-                .json()
-                .await
-                .map_err(|e| e.without_url())?;
-            let signed_url = response["payload"]["download_url"]
-                .as_str()
-                .context("Downloads API returned no signed download_url")?;
+            let signed_url = self
+                .signed_url(resource, "Download authorization", cancel, callback)
+                .await?;
             match self
-                .stream_demo(id, signed_url, format, &path, cancel, callback)
+                .stream_demo(id, &signed_url, format, &path, cancel, callback)
                 .await
             {
                 Ok(file) => return Ok(file),
+                // The CDN gate already exhausted its HTTP retries. Only refresh a stale signature.
+                Err(error)
+                    if error.downcast_ref::<ApiStatus>().is_some_and(|e| {
+                        !matches!(e.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                    }) =>
+                {
+                    return Err(error)
+                }
                 Err(error) if attempt == self.retries => return Err(error),
                 Err(_) => {
                     check_cancel(cancel)?;
@@ -752,9 +701,7 @@ impl FaceitClient {
         cancel: &Cancel,
         callback: &Callback,
     ) -> Result<DownloadedDemo> {
-        let mut response = self
-            .cdn_response(signed_url, None, cancel, callback)
-            .await?;
+        let mut response = self.cdn_response(signed_url, None, cancel, callback).await?;
         if response.status() != StatusCode::OK {
             bail!("Demo transfer: HTTP {}", response.status());
         }
@@ -763,7 +710,8 @@ impl FaceitClient {
             .prefix(".faceit-")
             .suffix(".part")
             .tempfile_in(path.parent().context("Missing output directory")?)?;
-        let mut file = tokio::fs::File::from_std(temporary.reopen()?);
+        let file = tokio::fs::File::from_std(temporary.reopen()?);
+        let mut file = tokio::io::BufWriter::with_capacity(128 * 1024, file);
         let mut bytes = 0;
         let mut last_progress = std::time::Instant::now();
         loop {
@@ -789,7 +737,7 @@ impl FaceitClient {
             bail!("Incomplete demo transfer");
         }
         file.flush().await?;
-        file.sync_all().await?;
+        file.get_ref().sync_all().await?;
         drop(file);
         // Streaming validation catches HTML/error bodies and truncated gzip/zstd streams without
         // writing or keeping a second, decompressed copy of a multi-GB demo.
@@ -849,11 +797,32 @@ impl DemoFormat {
 }
 
 fn validate_demo(path: &Path, format: DemoFormat) -> Result<(u64, String)> {
+    // Hash the exact stored bytes below the decoder, including compressed headers and trailers.
+    struct Archive {
+        file: std::fs::File,
+        hash: Sha256,
+        bytes: u64,
+    }
+    impl Read for Archive {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.file.read(buf)?;
+            self.hash.update(&buf[..n]);
+            self.bytes += n as u64;
+            Ok(n)
+        }
+    }
     let file = std::fs::File::open(path)?;
-    let mut reader: Box<dyn Read> = match format {
-        DemoFormat::Dem => Box::new(file),
-        DemoFormat::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
-        DemoFormat::Zstd => Box::new(zstd::stream::read::Decoder::new(file)?),
+    let mut archive = Archive {
+        file,
+        hash: Sha256::new(),
+        bytes: 0,
+    };
+    let mut reader: Box<dyn Read + '_> = match format {
+        DemoFormat::Dem => Box::new(&mut archive),
+        DemoFormat::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(
+            std::io::BufReader::with_capacity(128 * 1024, &mut archive),
+        )),
+        DemoFormat::Zstd => Box::new(zstd::stream::read::Decoder::new(&mut archive)?),
     };
     let mut magic = [0; 8];
     reader
@@ -862,24 +831,13 @@ fn validate_demo(path: &Path, format: DemoFormat) -> Result<(u64, String)> {
     if &magic != b"PBDEMS2\0" {
         bail!("Downloaded content is not a CS2 demo");
     }
-    let decoded_bytes = std::io::copy(&mut reader, &mut std::io::sink())
-        .context("Demo archive is truncated or corrupt")?;
+    let decoded_bytes =
+        std::io::copy(&mut reader, &mut std::io::sink()).context("Demo archive is truncated or corrupt")?;
     if decoded_bytes == 0 {
         bail!("Demo contains only a signature and no payload");
     }
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    let mut bytes = 0;
-    loop {
-        let size = file.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        hasher.update(&buffer[..size]);
-        bytes += size as u64;
-    }
-    Ok((bytes, format!("{:x}", hasher.finalize())))
+    drop(reader);
+    Ok((archive.bytes, format!("{:x}", archive.hash.finalize())))
 }
 
 /// Concurrent match downloads with bounded buffering. The receiver can start parsing as soon as
@@ -904,17 +862,9 @@ pub async fn download_batch(
             let Some(id) = ids.next() else {
                 break;
             };
-            let (client, output, cancel, callback) = (
-                client.clone(),
-                output.clone(),
-                cancel.clone(),
-                callback.clone(),
-            );
-            jobs.spawn(async move {
-                client
-                    .download_match(&id, &output, &cancel, &callback)
-                    .await
-            });
+            let (client, output, cancel, callback) =
+                (client.clone(), output.clone(), cancel.clone(), callback.clone());
+            jobs.spawn(async move { client.download_match(&id, &output, &cancel, &callback).await });
         }
         let Some(result) = jobs.join_next().await else {
             break;

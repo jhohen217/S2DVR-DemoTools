@@ -5,7 +5,7 @@ edition = "2021"
 description = "Unified CS:GO Demo Parser - Extract kill collections and tick-by-tick data"
 
 [[bin]]
-name = "Demoparser"
+name = "s2dvr-parser"
 path = "src/main.rs"
 
 [features]

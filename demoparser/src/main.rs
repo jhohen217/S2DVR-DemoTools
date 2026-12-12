@@ -344,7 +344,7 @@ async fn main() -> Result<()> {
 async fn run_fetch_cli(argv: &[String]) -> Result<()> {
     use clap::Parser;
     use demofetch::cli::{Args, Mode};
-    let args = Args::parse_from(std::iter::once("Demoparser fetch").chain(argv[2..].iter().map(String::as_str)));
+    let args = Args::parse_from(std::iter::once("s2dvr-parser fetch").chain(argv[2..].iter().map(String::as_str)));
     let cancel = Arc::new(AtomicBool::new(false));
     let signal_cancel = cancel.clone();
     tokio::spawn(async move {

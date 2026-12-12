@@ -5,7 +5,7 @@ edition = "2021"
 description = "GUI browser for DuckDB kill collections"
 
 [[bin]]
-name = "CollectionBrowser"
+name = "s2dvr-browser"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,17 +1,16 @@
-# FACEIT downloads in Demoparser.exe
+# FACEIT downloads in s2dvr-parser.exe
 
-Demoparser includes the Rust downloader. The default output root on Windows is D:\. Use --output to choose a different writable location.
+s2dvr-parser includes the Rust downloader. The default output root on Windows is D:\. Use --output to choose a different writable location.
 
 ## Portable setup
 
-Copy `Demoparser.exe` and a `config.ini` into the host application's tools folder, including S2DVR.
-Use `FACEIT_CONFIG.ini.example` as an all-in-one template. Its `[FACEIT]` section is:
+Copy `faceit.ini.example` to `faceit.ini` next to the parser. Leave existing local credentials in place when upgrading. The template contains the following settings.
 
 ```ini
 [FACEIT]
 DataApiKey =
 DownloadToken =
-DownloadDirectory = D:\
+DownloadDirectory = .\matches
 Concurrency = 3
 ```
 
@@ -28,20 +27,20 @@ download defaults. Do not commit a populated credential file; `faceit.ini` is gi
 
 ```powershell
 # One match, download only. UUID, 1-UUID, and FACEIT /room/ links all work.
-.\Demoparser.exe fetch 1-cb038819-b0d0-4471-b25c-0e7468ab1eb1
+.\s2dvr-parser.exe fetch 1-cb038819-b0d0-4471-b25c-0e7468ab1eb1
 
 # A batch: catalog collections and produce verified round clips.
-.\Demoparser.exe fetch --matches-file ace_matchids_april26.txt --mode trim
+.\s2dvr-parser.exe fetch --matches-file ace_matchids_april26.txt --mode trim
 
 # Start trimming and replay/tick parsing as completed downloads become available.
-.\Demoparser.exe fetch --matches-file ace_matchids_april26.txt --mode parse --output D:\
+.\s2dvr-parser.exe fetch --matches-file ace_matchids_april26.txt --mode parse --output D:\
 
 # A player's 20 most recent CS2 matches.
-.\Demoparser.exe fetch --nickname PLAYER --limit 20 --mode parse
+.\s2dvr-parser.exe fetch --nickname PLAYER --limit 20 --mode parse
 
 # Full help, or capability discovery for a host app.
-.\Demoparser.exe fetch --help
-.\Demoparser.exe --capabilities
+.\s2dvr-parser.exe fetch --help
+.\s2dvr-parser.exe --capabilities
 ```
 
 Match text files accept one entry per line or whitespace/comma-separated entries, blank lines,
@@ -125,7 +124,7 @@ produce a nonzero exit status. Empty or unavailable batches are not marked succe
 S2DVR or another app can drive the same executable through `fetch --matches-file <path> --mode parse
 --ndjson`. Download events include `started`, `downloading`, `download_progress`, `match_completed`,
 and `retrying`; `fetch_finished` contains the final report. Parser progress uses the existing
-Demoparser event protocol. Parser diagnostics can still appear as ordinary stdout lines, so hosts
+s2dvr-parser event protocol. Parser diagnostics can still appear as ordinary stdout lines, so hosts
 should handle complete JSON objects and ignore other lines, as for existing parser operations.
 Only `fetch_finished` ends the entire job; a parser `finished` event ends an individual parser job.
 Capabilities advertise `faceit-fetch`, `faceit-fetch-batch`, `faceit-fetch-pipeline`, and
@@ -140,13 +139,13 @@ directory list so parsed results can be browsed.
 
 ```powershell
 # Adaptive availability search, then download + trim + parse oldest confirmed demos first.
-.\Demoparser.exe fetch --nickname PLAYER --oldest-available --search-days 365 --limit 20 --mode parse
+.\s2dvr-parser.exe fetch --nickname PLAYER --oldest-available --search-days 365 --limit 20 --mode parse
 
 # Inspect availability and save the queue without full demo transfers.
-.\Demoparser.exe fetch --matches-directory .\matches --oldest-available --discover-only
+.\s2dvr-parser.exe fetch --matches-directory .\matches --oldest-available --discover-only
 
 # Search an existing queue and remove only confirmed-unavailable links from that queue.
-.\Demoparser.exe fetch --matches-file ace_matchids_april26.txt --oldest-available --purge-expired --mode parse
+.\s2dvr-parser.exe fetch --matches-file ace_matchids_april26.txt --oldest-available --purge-expired --mode parse
 ```
 
 The source is the supplied match list, player history, or both. FACEIT has no global list of all
