@@ -133,18 +133,7 @@ where
     F: FnMut(usize, &FrameRef, usize, &NetMessage, &[OrderedEntry]) -> Result<()>,
 {
     let builder = BoundaryBuilder::new_schema_only(demo)?;
-    let mut state = State {
-        classes: &builder.classes,
-        qf: &builder.qf,
-        huf: &builder.huf,
-        entities: ahash::AHashMap::new(),
-        baselines: BTreeMap::new(),
-        baseline_entries: Vec::new(),
-        alternate_baselines: BTreeMap::new(),
-        non_transmitted: BTreeSet::new(),
-        template: None,
-        decoded_class_baselines: ahash::AHashMap::new(),
-    };
+    let mut state = builder.empty_state();
     let mut entries = Vec::new();
     let mut legacy = Vec::new();
     let mut no_fields = Vec::new();
@@ -339,9 +328,7 @@ mod tests {
             let classes=[Class{class_id:0,name:"CCSPlayerPawn".into(),serializer:serializer.clone()},
                 Class{class_id:1,name:"unused".into(),serializer}];
             let qf=QfMapper{idx:0,map:Default::default()};let huf=create_huffman_lookup_table().to_vec();
-            let mut state=State{classes:&classes,qf:&qf,huf:&huf,entities:ahash::AHashMap::new(),
-                baselines:BTreeMap::new(),baseline_entries:vec![],alternate_baselines:BTreeMap::new(),
-                non_transmitted:BTreeSet::new(),template:None,decoded_class_baselines:ahash::AHashMap::new()};
+            let mut state=State::new(&classes, &qf, &huf);
             let mut cases=vec![(2,914,false),(2,915,true)];
             if with_leave{cases.push((1,0,false));}cases.push((3,0,false));cases.push((2,916,false));
             let(mut ordered,mut legacy,mut fields)=(Vec::new(),Vec::new(),Vec::new());

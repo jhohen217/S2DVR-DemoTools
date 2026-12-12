@@ -1060,7 +1060,7 @@ fn cmd_suppress(
     let mut stats = suppress::SuppressStats::default();
     let mut stripped_commands = 0usize;
 
-    let builder = boundary::BoundaryBuilder::new(&demo, &index)?;
+    let builder = boundary::BoundaryBuilder::new_schema_only(&demo)?;
     let mut targets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
     if !effects_only {
         targets.insert(

@@ -212,19 +212,8 @@ impl Audit {
 
 pub fn audit_cached_ag2_bounds(demo: &[u8], pawns: &[i32]) -> Result<Value> {
     let idx = index::DemoIndex::build(demo)?;
-    let builder = BoundaryBuilder::new(demo, &idx)?;
-    let mut state = State {
-        classes: &builder.classes,
-        qf: &builder.qf,
-        huf: &builder.huf,
-        entities: ahash::AHashMap::new(),
-        baselines: BTreeMap::new(),
-        baseline_entries: Vec::new(),
-        alternate_baselines: BTreeMap::new(),
-        non_transmitted: BTreeSet::new(),
-        template: None,
-        decoded_class_baselines: ahash::AHashMap::new(),
-    };
+    let builder = BoundaryBuilder::new_schema_only(demo)?;
+    let mut state = builder.empty_state();
     let mut audit = Audit {
         pawns: pawns.iter().copied().collect(),
         ..Default::default()
@@ -261,8 +250,7 @@ pub fn audit_cached_ag2_bounds(demo: &[u8], pawns: &[i32]) -> Result<Value> {
                 if matches!(message.msg_type, 44 | 45 | 51) {
                     tables.message(&message)?;
                     if message.msg_type == 51 {
-                        state.baselines.clear();
-                        state.baseline_entries.clear();
+                        state.clear_baselines();
                     }
                     state.tables(&tables.snapshot);
                 }
@@ -483,18 +471,7 @@ mod tests {
             },
         ];
         let huf = create_huffman_lookup_table().to_vec();
-        let make_state = || State {
-            classes: &classes,
-            qf: &qf,
-            huf: &huf,
-            entities: ahash::AHashMap::new(),
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            non_transmitted: BTreeSet::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
+        let make_state = || State::new(&classes, &qf, &huf);
         let mut plain = make_state();
         let mut watched = make_state();
         let baseline_fields = vec![(vec![12, 59], encode_varint(96))];
@@ -504,8 +481,8 @@ mod tests {
             append_bits(&mut baseline, v);
         }
         let baseline = baseline.finish();
-        plain.baselines.insert(0, baseline.clone());
-        watched.baselines.insert(0, baseline);
+        plain.baselines.insert(0, baseline.clone().into());
+        watched.baselines.insert(0, baseline.into());
         let cases = vec![
             (2, 9, false, vec![(vec![12, 59, 95], encode_varint(1))]),
             (

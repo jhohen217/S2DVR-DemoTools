@@ -65,15 +65,19 @@ impl Tables {
     }
 
     pub(crate) fn message(&mut self, message: &NetMessage) -> Result<bool> {
-        if message.msg_type == 51 {
+        self.message_slice(message.msg_type, &message.payload)
+    }
+
+    pub(super) fn message_slice(&mut self, msg_type: u32, payload: &[u8]) -> Result<bool> {
+        if msg_type == 51 {
             self.formats.clear();
             self.snapshot.tables.clear();
             return Ok(true);
         }
-        let (format_idx, data_owned, count) = match message.msg_type {
+        let (format_idx, data_owned, count) = match msg_type {
             44 => {
                 let format =
-                    csgoproto::CsvcMsgCreateStringTable::decode(message.payload.as_slice())?;
+                    csgoproto::CsvcMsgCreateStringTable::decode(payload)?;
                 self.formats.push(TableFormat {
                     name: format.name.clone(),
                     flags: format.flags,
@@ -91,7 +95,7 @@ impl Tables {
             }
             45 => {
                 let update =
-                    csgoproto::CsvcMsgUpdateStringTable::decode(message.payload.as_slice())?;
+                    csgoproto::CsvcMsgUpdateStringTable::decode(payload)?;
                 let id = update.table_id() as usize;
                 anyhow::ensure!(id < self.formats.len(), "unknown string-table update id");
                 (
@@ -622,18 +626,7 @@ impl BoundaryBuilder {
         let prefix_len = ckpt.stateful_len;
         let mut table_state = Cow::Borrowed(&ckpt.tables);
         let mut preserved = self.stateful[..prefix_len].to_vec();
-        let mut state = State {
-            non_transmitted: BTreeSet::new(),
-            entities: ahash::AHashMap::new(),
-            classes: &self.classes,
-            qf: &self.qf,
-            huf,
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
+        let mut state = self.empty_state();
         state.tables(&table_state.snapshot);
         state.decoded_class_baselines =
             ckpt.decoded_class_baselines(&self.classes, &self.qf, huf);

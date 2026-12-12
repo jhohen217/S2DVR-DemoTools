@@ -1075,14 +1075,41 @@ impl<'a> WriteFilter<'a> {
     }
 }
 
+impl BoundaryBuilder {
+    fn empty_state(&self) -> State<'_> {
+        State::new(&self.classes, &self.qf, self.huf)
+    }
+}
+
+/// Snapshot and injection scans still walk every record, but need not retain unrelated fields.
+#[derive(Clone, Copy)]
+enum Capture {
+    All,
+    Only(i32),
+    Metadata,
+}
+
+impl Capture {
+    fn tracks(self, id: i32) -> bool {
+        matches!(self, Self::All) || matches!(self, Self::Only(target) if target == id)
+    }
+}
+
+#[inline]
+fn next_entity_id(previous: i32, step: u32) -> Result<i32> {
+    let next = i64::from(previous) + 1 + i64::from(step);
+    ensure!((0..32768).contains(&next), "invalid entity index {next}");
+    Ok(next as i32)
+}
+
 struct State<'a> {
     non_transmitted: BTreeSet<i32>,
     entities: ahash::AHashMap<i32, Entity>,
     classes: &'a [Class],
     qf: &'a QfMapper,
     huf: &'a [(u8, u8)],
-    baselines: BTreeMap<u32, Vec<u8>>,
-    baseline_entries: Vec<Vec<u8>>,
+    baselines: BTreeMap<u32, prost::bytes::Bytes>,
+    baseline_entries: Vec<prost::bytes::Bytes>,
     alternate_baselines: BTreeMap<i32, i32>,
     template: Option<CsvcMsgPacketEntities>,
     decoded_class_baselines: ahash::AHashMap<u32, BTreeMap<SmallPath, Bits>>,
@@ -1560,7 +1587,7 @@ impl<'a> State<'a> {
         let mut id = -1;
         let class_bits = (self.classes.len() as f32).log2().ceil() as u32;
         for command_ordinal in 0..view.updated_entries {
-            id += 1 + reader.read_u_bit_var()? as i32;
+            id = next_entity_id(id, reader.read_u_bit_var()?)?;
             let command = reader.read_nbits(2)?;
             if command & 1 != 0 {
                 if let Some(rows) = ordered.as_deref_mut() {
@@ -1598,7 +1625,7 @@ impl<'a> State<'a> {
                 continue;
             }
             let entity_bit_len = if command == 2 {
-                let class = reader.read_nbits(class_bits)?;
+                let class = self.read_class(&mut reader, class_bits)?;
                 let serial = reader.read_nbits(17)?;
                 let mut entity = Entity {
                     class,
@@ -1916,19 +1943,45 @@ fn update_with_paths(
 }
 
 impl<'a> State<'a> {
+    fn new(classes: &'a [Class], qf: &'a QfMapper, huf: &'a [(u8, u8)]) -> Self {
+        Self {
+            classes, qf, huf,
+            entities: Default::default(),
+            non_transmitted: Default::default(),
+            baselines: Default::default(),
+            baseline_entries: Vec::new(),
+            alternate_baselines: Default::default(),
+            template: None,
+            decoded_class_baselines: Default::default(),
+        }
+    }
+
+    #[inline]
+    fn read_class(&self, reader: &mut Bitreader, width: u32) -> Result<u32> {
+        let class = reader.read_nbits(width)?;
+        ensure!((class as usize) < self.classes.len(), "invalid entity class {class}");
+        Ok(class)
+    }
+
+    fn clear_baselines(&mut self) {
+        self.baselines.clear();
+        self.baseline_entries.clear();
+        self.decoded_class_baselines.clear();
+    }
+
     fn tables(&mut self, tables: &CDemoStringTables) {
         for table in &tables.tables {
             if table.table_name() == "instancebaseline" {
                 // Full-packet checkpoints may carry an empty string-table
                 // snapshot. That means no table replacement, not that the
                 // signon class baselines ceased to exist.
-                self.baselines.clear();
-                self.baseline_entries.clear();
-                self.decoded_class_baselines.clear();
+                self.clear_baselines();
                 for item in &table.items {
-                    self.baseline_entries.push(item.data().to_vec());
+                    // Table-index and class-id lookups share the immutable protobuf bytes.
+                    let data = item.data.clone().unwrap_or_default();
+                    self.baseline_entries.push(data.clone());
                     if let Ok(id) = item.str().parse() {
-                        self.baselines.insert(id, item.data().to_vec());
+                        self.baselines.insert(id, data);
                     }
                 }
             }
@@ -1940,7 +1993,7 @@ impl<'a> State<'a> {
                 .baseline_entries
                 .get(index as usize)
                 .context("alternate baseline table entry is missing")?
-                .as_slice();
+                .as_ref();
             return update(
                 &mut Bitreader::new(baseline),
                 baseline,
@@ -1954,7 +2007,7 @@ impl<'a> State<'a> {
             entity.values = cached.clone();
             return Ok(());
         }
-        if let Some(baseline) = self.baselines.get(&class).map(Vec::as_slice) {
+        if let Some(baseline) = self.baselines.get(&class).map(AsRef::as_ref) {
             let mut decoded_entity = Entity {
                 class,
                 serial: 0,
@@ -1981,14 +2034,27 @@ impl<'a> State<'a> {
                 self.baseline_entries
                     .get(index as usize)
                     .context("alternate baseline table entry is missing")?
-                    .as_slice(),
+                    .as_ref(),
             ))
         } else {
-            Ok(self.baselines.get(&class).map(Vec::as_slice))
+            Ok(self.baselines.get(&class).map(AsRef::as_ref))
         }
     }
     fn packet(&mut self, payload: &[u8]) -> Result<()> {
         let msg = CsvcMsgPacketEntities::decode(payload)?;
+        self.apply_packet(&msg, Capture::All, &mut Vec::new())?;
+        self.template = Some(msg);
+        Ok(())
+    }
+
+    /// Return the last index and bit boundary for appending a record without decoding twice.
+    fn apply_packet(
+        &mut self,
+        msg: &CsvcMsgPacketEntities,
+        capture: Capture,
+        paths_buf: &mut Vec<FieldPath>,
+    ) -> Result<(i32, usize)> {
+        ensure!((0..=32768).contains(&msg.updated_entries()), "invalid entity count");
         ensure!(
             msg.outofpvs_entity_updates
                 .as_ref()
@@ -2017,9 +2083,8 @@ impl<'a> State<'a> {
         let mut reader = Bitreader::new(data);
         let mut id = -1;
         let class_bits = (self.classes.len() as f32).log2().ceil() as u32;
-        let mut paths_buf = Vec::new();
         for _ in 0..msg.updated_entries() {
-            id += 1 + reader.read_u_bit_var()? as i32;
+            id = next_entity_id(id, reader.read_u_bit_var()?)?;
             let command = reader.read_nbits(2)?;
             if command & 1 != 0 {
                 self.entities.remove(&id);
@@ -2032,14 +2097,18 @@ impl<'a> State<'a> {
                 continue;
             }
             if command == 2 {
-                let class = reader.read_nbits(class_bits)?;
+                let class = self.read_class(&mut reader, class_bits)?;
                 let mut entity = Entity {
                     class,
                     serial: reader.read_nbits(17)?,
                     unknown: reader.read_varint()?,
                     values: BTreeMap::new(),
                 };
-                self.populate_entity_baseline(id, class, &mut entity)?;
+                if capture.tracks(id) || self.alternate_baselines.contains_key(&id)
+                    || !self.decoded_class_baselines.contains_key(&class)
+                {
+                    self.populate_entity_baseline(id, class, &mut entity)?;
+                }
                 self.entities.insert(id, entity);
             } else if msg.has_pvs_vis_bits_deprecated() != 0 {
                 let pvs = reader.read_nbits(2)?;
@@ -2052,27 +2121,18 @@ impl<'a> State<'a> {
                 .entities
                 .get_mut(&id)
                 .context("update before entity create")?;
-            update_with_paths(
-                &mut reader,
-                data,
-                entity,
-                &self.classes[entity.class as usize].serializer,
-                self.qf,
-                self.huf,
-                &mut paths_buf,
-            )?;
+            let serializer = &self.classes[entity.class as usize].serializer;
+            if capture.tracks(id) {
+                update_with_paths(&mut reader, data, entity, serializer, self.qf, self.huf, paths_buf)?;
+            } else {
+                skip_entity_fields(&mut reader, serializer, self.qf, self.huf, paths_buf)?;
+            }
         }
         if let Some(non_transmitted) = &msg.non_transmitted_entities {
             let mut reader = Bitreader::new(non_transmitted.data());
             let mut id = -1i32;
             for _ in 0..non_transmitted.header_count() {
-                id = id
-                    .checked_add(1 + reader.read_u_bit_var()? as i32)
-                    .context("non-transmitted entity index overflow")?;
-                ensure!(
-                    (0..32768).contains(&id),
-                    "invalid non-transmitted entity index"
-                );
+                id = next_entity_id(id, reader.read_u_bit_var()?)?;
                 if reader.read_boolean()? {
                     self.non_transmitted.insert(id);
                 } else {
@@ -2084,8 +2144,8 @@ impl<'a> State<'a> {
                 "unexpected non-transmitted entity payload"
             );
         }
-        self.template = Some(msg);
-        Ok(())
+        let remaining = reader.bits_remaining().context("missing entity bit count")?;
+        Ok((id, data.len() * 8 - remaining))
     }
     fn encode(&mut self) -> Result<Vec<u8>> {
         let mut writer = BitWriter::with_capacity(self.entities.len() * 64);
@@ -2388,8 +2448,7 @@ fn append_baseline_encoded(
     encoded_value: &Bits,
 ) -> Result<Vec<u8>> {
     ensure!(!path.is_empty() && path.len() <= 7, "invalid field path");
-    let idx = index::DemoIndex::build(demo)?;
-    let builder = BoundaryBuilder::new(demo, &idx)?;
+    let builder = BoundaryBuilder::new_schema_only(demo)?;
     let serializer = &builder
         .classes
         .get(class_id)
@@ -2476,8 +2535,7 @@ pub fn replace_baseline_model_id(
     old: u64,
     new: u64,
 ) -> Result<Vec<u8>> {
-    let idx = index::DemoIndex::build(demo)?;
-    let builder = BoundaryBuilder::new(demo, &idx)?;
+    let builder = BoundaryBuilder::new_schema_only(demo)?;
     replace_baseline_model_id_with_builder(&builder, baseline, class_id, path, old, new)
 }
 
@@ -2587,8 +2645,7 @@ pub(crate) fn replace_baseline_model_id_with_builder(
 
 /// Inspect the exact encoded fields in one class's instance baseline.
 pub fn inspect_restore_baseline(demo: &[u8], baseline: &[u8], class_id: usize) -> Result<String> {
-    let idx = index::DemoIndex::build(demo)?;
-    let builder = BoundaryBuilder::new(demo, &idx)?;
+    let builder = BoundaryBuilder::new_schema_only(demo)?;
     let serializer = &builder
         .classes
         .get(class_id)
@@ -2999,128 +3056,70 @@ fn scan_entity_stream_inner(
     mut collect_ordinary_lifecycle: Option<&mut std::collections::HashSet<(i32, i32)>>,
     mut collect_server_info_frames: Option<&mut ahash::AHashSet<usize>>,
 ) -> Result<(Vec<FieldWrite>, Vec<EntityEvent>, Vec<BodyYawCreate>)> {
-    let builder = BoundaryBuilder::new(demo, idx)?;
-    let mut state = State {
-        classes: &builder.classes,
-        qf: &builder.qf,
-        huf: &builder.huf,
-        entities: ahash::AHashMap::new(),
-        baselines: BTreeMap::new(),
-        baseline_entries: Vec::new(),
-        alternate_baselines: BTreeMap::new(),
-        non_transmitted: BTreeSet::new(),
-        template: None,
-        decoded_class_baselines: ahash::AHashMap::new(),
-    };
+    let builder = BoundaryBuilder::new_schema_only(demo)?;
+    let mut state = builder.empty_state();
     let mut written = Vec::new();
     let mut events = Vec::new();
     let mut body_yaw_creates = Vec::new();
     let mut ordered_buf = Vec::new();
-    for (frame_ordinal, frame) in idx.frames.iter().enumerate() {
-        let tick = frame.tick();
-        match frame.cmd {
-            CMD_STRING_TABLES => state.tables(&CDemoStringTables::decode(
-                payload(demo, frame)?.as_slice(),
-            )?),
-            CMD_FULL_PACKET => {
-                let full = CDemoFullPacket::decode(payload(demo, frame)?.as_slice())?;
-                if let Some(snapshot) = full.string_table {
-                    state.tables(&snapshot);
-                }
-                if let Some(packet) = full.packet {
-                    for message in read_messages(packet.data())? {
-                        if message.msg_type == 55 {
-                            let msg = CsvcMsgPacketEntities::decode(message.payload.as_slice())?;
-                            let previous_events = events.len();
-                            let previous_writes = written.len();
-                            state.observe_inner(
-                                &msg,
-                                tick,
-                                frame_ordinal,
-                                frame.cmd,
-                                entity_id,
-                                from_tick,
-                                to_tick,
-                                only_fields,
-                                &mut written,
-                                &mut events,
-                                true,
-                                None,
-                                None,
-                                track_values,
-                                only_resource_handles,
-                            )?;
-                            if include_pose_baselines && tick >= from_tick && tick <= to_tick {
-                                pose_baseline::prepend_create_baselines(&state, &events[previous_events..],
-                                    entity_id, tick, previous_writes, &mut written)?;
-                            }
-                            collect_body_yaw_creates(
-                                &state,
-                                &events[previous_events..],
-                                entity_id,
-                                tick,
-                                &mut body_yaw_creates,
-                            )?;
-                        }
-                    }
-                }
-            }
-            CMD_SIGNON_PACKET | CMD_PACKET => {
-                let packet = CDemoPacket::decode(payload(demo, frame)?.as_slice())?;
-                for message in read_messages(packet.data())? {
-                    if message.msg_type == 40 {
-                        if let Some(si_frames) = collect_server_info_frames.as_deref_mut() {
-                            si_frames.insert(frame.index);
-                        }
-                    }
-                    if message.msg_type == 55 {
-                        let msg = CsvcMsgPacketEntities::decode(message.payload.as_slice())?;
-                        let previous_events = events.len();
-                        let previous_writes = written.len();
-                        let ord_ref = if collect_ordinary_lifecycle.is_some() {
-                            ordered_buf.clear();
-                            Some(&mut ordered_buf)
-                        } else {
-                            None
-                        };
-                        state.observe_inner(
-                            &msg,
-                            tick,
-                            frame_ordinal,
-                            frame.cmd,
-                            entity_id,
-                            from_tick,
-                            to_tick,
-                            only_fields,
-                            &mut written,
-                            &mut events,
-                            false,
-                            None,
-                            ord_ref,
-                            track_values,
-                            only_resource_handles,
-                        )?;
-                        if let Some(ord_set) = collect_ordinary_lifecycle.as_deref_mut() {
-                            for row in ordered_buf.drain(..) {
-                                ord_set.insert((row.entity, tick));
-                            }
-                        }
-                        if include_pose_baselines && tick >= from_tick && tick <= to_tick {
-                            pose_baseline::prepend_create_baselines(&state, &events[previous_events..],
-                                entity_id, tick, previous_writes, &mut written)?;
-                        }
-                        collect_body_yaw_creates(
-                            &state,
-                            &events[previous_events..],
-                            entity_id,
-                            tick,
-                            &mut body_yaw_creates,
-                        )?;
-                    }
-                }
-            }
-            _ => {}
+    let mut decoder = snap::raw::Decoder::new();
+    let mut decompressed = Vec::new();
+    let mut scratch = Vec::new();
+    for frame in &idx.frames {
+        if !matches!(frame.cmd, CMD_STRING_TABLES | CMD_FULL_PACKET | CMD_SIGNON_PACKET | CMD_PACKET) {
+            continue;
         }
+        let tick = frame.tick();
+        let raw = trim_builder::payload_into(demo, frame, &mut decoder, &mut decompressed)?;
+        let checkpoint = frame.cmd == CMD_FULL_PACKET;
+        let packet;
+        let data = match frame.cmd {
+            CMD_STRING_TABLES => {
+                state.tables(&CDemoStringTables::decode(raw)?);
+                continue;
+            }
+            CMD_FULL_PACKET => {
+                let full = CDemoFullPacket::decode(raw)?;
+                if let Some(tables) = full.string_table {
+                    state.tables(&tables);
+                }
+                let Some(inner) = full.packet else { continue };
+                packet = inner;
+                std::borrow::Cow::Borrowed(packet.data())
+            }
+            _ => parser::first_pass::parser::demo_packet_data(raw)?,
+        };
+        let watch_server = !checkpoint && collect_server_info_frames.is_some();
+        bitwriter::for_each_message_filtered_slice_indexed_with_scratch(
+            &data, &mut scratch, |kind| kind == 55 || (watch_server && kind == 40),
+            |_, kind, bytes| {
+                if kind == 40 {
+                    if let Some(frames) = collect_server_info_frames.as_deref_mut() {
+                        frames.insert(frame.index);
+                    }
+                    return Ok(());
+                }
+                let msg = CsvcMsgPacketEntities::decode(bytes)?;
+                let previous_events = events.len();
+                let previous_writes = written.len();
+                let ordered = !checkpoint && collect_ordinary_lifecycle.is_some();
+                state.observe_inner(
+                    &msg, tick, frame.index, frame.cmd, entity_id, from_tick, to_tick,
+                    only_fields, &mut written, &mut events, checkpoint, None,
+                    ordered.then_some(&mut ordered_buf), track_values, only_resource_handles,
+                )?;
+                if let Some(set) = collect_ordinary_lifecycle.as_deref_mut() {
+                    set.extend(ordered_buf.drain(..).map(|row| (row.entity, tick)));
+                }
+                let created = &events[previous_events..];
+                if include_pose_baselines && (from_tick..=to_tick).contains(&tick) {
+                    pose_baseline::prepend_create_baselines(
+                        &state, created, entity_id, tick, previous_writes, &mut written,
+                    )?;
+                }
+                collect_body_yaw_creates(&state, created, entity_id, tick, &mut body_yaw_creates)
+            },
+        )?;
     }
     Ok((written, events, body_yaw_creates))
 }
@@ -4044,8 +4043,7 @@ pub fn inspect_scheduled_quantized_encodings(
     demo: &[u8], writes: &[ScheduledFieldWrite],
 ) -> Result<Vec<ScheduledQuantizedEncodingAudit>> {
     ensure!(!writes.is_empty(), "quantized encoding request is empty");
-    let idx = index::DemoIndex::build(demo)?;
-    let schema = BoundaryBuilder::new(demo, &idx)?;
+    let schema = BoundaryBuilder::new_schema_only(demo)?;
     let mut keys = BTreeSet::new();
     let mut audits = Vec::new();
     for write in writes {
@@ -4968,18 +4966,7 @@ impl<'a> EntityEditor<'a> {
                     .collect()
             });
         Self {
-            state: State {
-                classes: &builder.classes,
-                qf: &builder.qf,
-                huf: &builder.huf,
-                entities: ahash::AHashMap::new(),
-                baselines: BTreeMap::new(),
-                baseline_entries: Vec::new(),
-                alternate_baselines: BTreeMap::new(),
-                non_transmitted: BTreeSet::new(),
-                template: None,
-                decoded_class_baselines: ahash::AHashMap::new(),
-            },
+            state: builder.empty_state(),
             edit,
             model_handles: BTreeMap::new(),
             scheduled_applied,
@@ -6265,7 +6252,7 @@ impl<'a> EntityEditor<'a> {
             let mut id = -1;
             for _ in 0..view.updated_entries {
                 let step = reader.read_u_bit_var()?;
-                id += 1 + step as i32;
+                id = next_entity_id(id, step)?;
                 let command = reader.read_nbits(2)?;
                 if command & 1 != 0 {
                     pure_meta_remove(&mut pure_meta, id);
@@ -6275,7 +6262,7 @@ impl<'a> EntityEditor<'a> {
                     continue;
                 }
                 let (cur_class, entity_bit_len) = if command == 2 {
-                    let class = reader.read_nbits(class_bits)?;
+                    let class = self.state.read_class(&mut reader, class_bits)?;
                     let serial = reader.read_nbits(17)?;
                     let _unknown = reader.read_varint()?;
                     pure_meta_set(&mut pure_meta, id, class, serial);
@@ -6334,10 +6321,10 @@ impl<'a> EntityEditor<'a> {
         let has_pvs = msg.has_pvs_vis_bits_deprecated() != 0;
         let mut id = -1;
         let class_bits = (self.state.classes.len() as f32).log2().ceil() as u32;
-        let mut paths_buf = Vec::new();
+        let mut paths_buf = std::mem::take(&mut self.paths_buf);
         for _ in 0..msg.updated_entries() {
             let step = reader.read_u_bit_var()?;
-            id += 1 + step as i32;
+            id = next_entity_id(id, step)?;
             let command = reader.read_nbits(2)?;
             if command & 1 != 0 {
                 self.state.entities.remove(&id);
@@ -6351,7 +6338,7 @@ impl<'a> EntityEditor<'a> {
                 .as_ref()
                 .is_none_or(|ids| ids.contains(&id));
             let entity_bit_len = if command == 2 {
-                let class = reader.read_nbits(class_bits)?;
+                let class = self.state.read_class(&mut reader, class_bits)?;
                 let serial = reader.read_nbits(17)?;
                 let unknown = reader.read_varint()?;
                 let mut entity = Entity {
@@ -6361,17 +6348,7 @@ impl<'a> EntityEditor<'a> {
                     values: BTreeMap::new(),
                 };
                 if track_values {
-                    if let Some(baseline) = self.state.baseline(id, class)? {
-                        update_with_paths(
-                            &mut Bitreader::new(baseline),
-                            baseline,
-                            &mut entity,
-                            &self.state.classes[class as usize].serializer,
-                            self.state.qf,
-                            self.state.huf,
-                            &mut paths_buf,
-                        )?;
-                    }
+                    self.state.populate_entity_baseline(id, class, &mut entity)?;
                 }
                 self.state.entities.insert(id, entity);
                 ser_lengths.next_bit_len(true)
@@ -6408,6 +6385,7 @@ impl<'a> EntityEditor<'a> {
                 )?;
             }
         }
+        self.paths_buf = paths_buf;
         self.record_matching_entity_field_audits(tick, last_entity_message)?;
         Ok(0)
     }
@@ -6424,6 +6402,7 @@ impl<'a> EntityEditor<'a> {
         let has_pvs = view.has_pvs_vis_bits_deprecated != 0;
         let non_transmitted_none = view.non_transmitted_none;
         let has_serialized_entities = view.serialized_entities.is_some();
+        ensure!((0..=32768).contains(&view.updated_entries), "invalid entity count");
         let updated_entries = view.updated_entries as usize;
         let scheduled_count = self.scheduled_by_tick_entity.entity_count(tick);
         let has_alt_baselines = !self.state.alternate_baselines.is_empty();
@@ -6456,7 +6435,7 @@ impl<'a> EntityEditor<'a> {
 
             for _ in 0..updated_entries {
                 let step = reader.read_u_bit_var()?;
-                id += 1 + step as i32;
+                id = next_entity_id(id, step)?;
                 let command = reader.read_nbits(2)?;
                 let mut entry = PureScheduledEntry {
                     id,
@@ -6483,7 +6462,7 @@ impl<'a> EntityEditor<'a> {
                     continue;
                 }
                 let entity_bit_len = if command == 2 {
-                    let class = reader.read_nbits(class_bits)?;
+                    let class = self.state.read_class(&mut reader, class_bits)?;
                     let serial = reader.read_nbits(17)?;
                     let unknown = reader.read_varint()?;
                     entry.create = Some((class, serial, unknown));
@@ -7000,8 +6979,7 @@ impl<'a> EntityEditor<'a> {
         if self.is_read_only_audit() {
             return self.rewrite_read_only_audit(msg, tick, last_entity_message);
         }
-        let pure_scheduled = self.is_pure_scheduled_writes();
-        if pure_scheduled {
+        if self.is_pure_scheduled_writes() {
             if !self.has_work_at_tick(tick) {
                 return self.rewrite_pure_scheduled_unscheduled_tick(msg, tick);
             }
@@ -7010,8 +6988,10 @@ impl<'a> EntityEditor<'a> {
         self.sync_state_entities_from_pure_meta();
         self.state_entities_dirty_for_pure = true;
         let watching = tick >= self.edit.from_tick && tick <= self.edit.to_tick;
-        let data = msg.entity_data().to_vec();
-        let mut reader = Bitreader::new(&data);
+        ensure!((0..=32768).contains(&msg.updated_entries()), "invalid entity count");
+        let data = msg.entity_data();
+        let mut reader = Bitreader::new(data);
+        let mut paths_buf = std::mem::take(&mut self.paths_buf);
         let mut id = -1;
         let class_bits = (self.state.classes.len() as f32).log2().ceil() as u32;
         let mut dropped = 0usize;
@@ -7020,7 +7000,7 @@ impl<'a> EntityEditor<'a> {
 
         for _ in 0..msg.updated_entries() {
             let step = reader.read_u_bit_var()?;
-            id += 1 + step as i32;
+            id = next_entity_id(id, step)?;
             let command = reader.read_nbits(2)?;
             let mut entry = RewrittenEntity {
                 id,
@@ -7042,7 +7022,7 @@ impl<'a> EntityEditor<'a> {
                 continue;
             }
             if command == 2 {
-                let class = reader.read_nbits(class_bits)?;
+                let class = self.state.read_class(&mut reader, class_bits)?;
                 let serial = reader.read_nbits(17)?;
                 let unknown = reader.read_varint()?;
                 entry.create = Some((class, serial, unknown));
@@ -7052,18 +7032,7 @@ impl<'a> EntityEditor<'a> {
                     unknown,
                     values: BTreeMap::new(),
                 };
-                if !pure_scheduled {
-                    if let Some(baseline) = self.state.baseline(id, class)? {
-                        update(
-                            &mut Bitreader::new(baseline),
-                            baseline,
-                            &mut entity,
-                            &self.state.classes[class as usize].serializer,
-                            self.state.qf,
-                            self.state.huf,
-                        )?;
-                    }
-                }
+                self.state.populate_entity_baseline(id, class, &mut entity)?;
                 self.state.entities.insert(id, entity);
                 self.model_handles
                     .retain(|(entity_id, _), _| *entity_id != id);
@@ -7147,15 +7116,16 @@ impl<'a> EntityEditor<'a> {
             // Index into `kept` alongside what the write means for the recipe, so the payload can
             // be reconsidered once the whole update is known rather than field by field.
             let mut pose: Vec<(usize, PoseWrite)> = Vec::new();
-            for fp in paths(&mut reader, self.state.huf)? {
-                let field = find_field(&fp, serializer)?;
+            paths_into(&mut reader, self.state.huf, &mut paths_buf)?;
+            for fp in &paths_buf {
+                let field = find_field(fp, serializer)?;
                 let begin =
                     data.len() * 8 - reader.bits_remaining().context("missing bit offset")?;
                 let value = reader.decode(&get_decoder_from_field(field)?, self.state.qf)?;
                 let end = data.len() * 8 - reader.bits_remaining().context("missing bit offset")?;
                 let key = fp.path[..=fp.last].to_vec();
 
-                let bits = slice_bits(&data, begin, end);
+                let bits = slice_bits(data, begin, end);
 
                 if key.as_slice() == [12, 17] {
                     let applicable = self
@@ -8072,9 +8042,10 @@ impl<'a> EntityEditor<'a> {
                 values.insert(SmallPath::from_slice(&path), bits);
             }
         }
+        self.paths_buf = paths_buf;
         let trailing_entity_bits = if msg.non_transmitted_entities.is_none() {
             let end_pos = data.len() * 8 - reader.bits_remaining().context("missing bit offset")?;
-            (end_pos < data.len() * 8).then(|| slice_bits(&data, end_pos, data.len() * 8))
+            (end_pos < data.len() * 8).then(|| slice_bits(data, end_pos, data.len() * 8))
         } else {
             None
         };
@@ -8097,18 +8068,12 @@ impl<'a> EntityEditor<'a> {
             };
         // Preserve the caller's order, including interleaved entity schedules.
         remaining_indices.sort_unstable_by_key(|&(_, write_idx)| write_idx);
-        let remaining = remaining_indices
-            .into_iter()
-            .map(|(applied_idx, write_idx)| (applied_idx, write_idx, self.scheduled_writes()[write_idx as usize].clone()))
-            .collect::<Vec<_>>();
         let mut synthetic: BTreeMap<i32, RewrittenEntity> = BTreeMap::new();
         let mut synthetic_fields = Vec::new();
-        for (applied_idx, write_idx, scheduled) in remaining
-            .into_iter()
-            .filter(|_| last_entity_message && !self.edit.create_only_scheduled_writes)
-        {
+        for (applied_idx, write_idx) in remaining_indices {
+            let scheduled = &self.scheduled_writes()[write_idx as usize];
             ensure!(
-                !entries.iter().any(|entry| entry.id == scheduled.entity_id),
+                entries.binary_search_by_key(&scheduled.entity_id, |entry| entry.id).is_err(),
                 "scheduled write at tick {tick} targets a create/delete entry for entity {}",
                 scheduled.entity_id
             );
@@ -8130,7 +8095,7 @@ impl<'a> EntityEditor<'a> {
             Self::scheduled_packet_fields_from(
                 self.state.classes,
                 self.state.qf,
-                &scheduled,
+                scheduled,
                 applied_idx as u32,
                 write_idx,
                 &mut synthetic_fields,
@@ -8146,12 +8111,13 @@ impl<'a> EntityEditor<'a> {
                     fields: Vec::new(),
                     raw_fields: None,
                 });
-            let values = &mut self.state.entities.get_mut(&scheduled.entity_id).unwrap().values;
+            let entity_id = scheduled.entity_id;
             let packed = matches!(&scheduled.value, ScheduledScalar::ByteVector(_));
+            let values = &mut self.state.entities.get_mut(&entity_id).unwrap().values;
             for (_, _, path, bits, vector_len) in synthetic_fields.drain(..) {
                 let path_vec = path.to_vec();
                 match entry.fields.binary_search_by(|(old, _)| old.cmp(&path_vec)) {
-                    Ok(_) => anyhow::bail!("duplicate scheduled field {path:?} for entity {} at tick {tick}", scheduled.entity_id),
+                    Ok(_) => anyhow::bail!("duplicate scheduled field {path:?} for entity {} at tick {tick}", entity_id),
                     Err(at) => entry.fields.insert(at, (path_vec, bits.clone())),
                 }
                 if let Some(length) = vector_len.filter(|_| packed) {
@@ -8164,8 +8130,10 @@ impl<'a> EntityEditor<'a> {
             self.stats.scheduled_writes += 1;
             self.substituted = true;
         }
-        entries.extend(synthetic.into_values());
-        entries.sort_by_key(|entry| entry.id);
+        if !synthetic.is_empty() {
+            entries.extend(synthetic.into_values());
+            entries.sort_unstable_by_key(|entry| entry.id);
+        }
 
         // Audit only after every entity entry and scheduled write in the final
         // entity message has updated resident state. This also exports unchanged
@@ -8215,7 +8183,9 @@ impl<'a> EntityEditor<'a> {
                     append_bits(&mut writer, bits);
                 }
             }
-            lengths.write_varint((writer.bits_written() - start) as u32);
+            if msg.serialized_entities.is_some() {
+                lengths.write_varint((writer.bits_written() - start) as u32);
+            }
         }
 
         if let Some(trailing) = &trailing_entity_bits {
@@ -8613,18 +8583,7 @@ impl BoundaryBuilder {
                 .find(|&&i| idx.frames[i].tick() == checkpoint_tick)
                 .with_context(|| format!("no DEM_FullPacket at tick {checkpoint_tick}"))?
         };
-        let new_state = || State {
-            non_transmitted: BTreeSet::new(),
-            entities: ahash::AHashMap::new(),
-            classes: &self.classes,
-            qf: &self.qf,
-            huf: &self.huf,
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
+        let new_state = || self.empty_state();
         let mut tables = Tables::default();
         let mut sequential = new_state();
         // Entity state from sign-on packets only: the checkpoint's entity message is applied on
@@ -9271,18 +9230,7 @@ mod tests {
             map: Default::default(),
         };
         let huf = [];
-        let mut state = State {
-            non_transmitted: BTreeSet::new(),
-            entities: ahash::AHashMap::new(),
-            classes: &classes,
-            qf: &qf,
-            huf: &huf,
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
+        let mut state = State::new(&classes, &qf, &huf);
         let table = |data: u8| CDemoStringTables {
             tables: vec![csgoproto::c_demo_string_tables::TableT {
                 table_name: Some("instancebaseline".into()),
@@ -9448,6 +9396,37 @@ mod tests {
     }
 
     #[test]
+    fn entity_record_bounds_are_checked_before_allocation_or_indexing() {
+        assert_eq!(next_entity_id(-1, 32767).unwrap(), 32767);
+        assert!(next_entity_id(32767, 0).is_err());
+        assert!(next_entity_id(-1, u32::MAX).is_err());
+        let qf = QfMapper { idx: 0, map: Default::default() };
+        let mut state = State::new(&[], &qf, &[]);
+        for count in [-1, 32769] {
+            let msg = CsvcMsgPacketEntities { updated_entries: Some(count), ..Default::default() };
+            assert!(state.apply_packet(&msg, Capture::Metadata, &mut Vec::new()).is_err());
+        }
+        assert!(state.read_class(&mut Bitreader::new(&[0]), 1).is_err());
+    }
+
+    #[test]
+    fn metadata_scan_reports_exact_unpadded_append_position() {
+        let qf = QfMapper { idx: 0, map: Default::default() };
+        let mut state = State::new(&[], &qf, &[]);
+        let mut writer = BitWriter::new();
+        writer.write_u_bit_var(23);
+        writer.write_nbits(3, 2);
+        let used = writer.bits_written();
+        let msg = CsvcMsgPacketEntities {
+            updated_entries: Some(1),
+            entity_data: Some(writer.finish().into()),
+            ..Default::default()
+        };
+        assert_eq!(state.apply_packet(&msg, Capture::Metadata, &mut Vec::new()).unwrap(), (23, used));
+        assert!(used < msg.entity_data().len() * 8);
+    }
+
+    #[test]
     fn non_transmitted_delta_accumulates_and_snapshot_roundtrips() {
         let classes = [];
         let qf = QfMapper {
@@ -9455,20 +9434,9 @@ mod tests {
             map: Default::default(),
         };
         let huf = [];
-        let mut state = State {
-            non_transmitted: BTreeSet::new(),
-            entities: ahash::AHashMap::new(),
-            classes: &classes,
-            qf: &qf,
-            huf: &huf,
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
-        state.baselines.insert(43, vec![10]);
-        state.baseline_entries = vec![vec![20], vec![30]];
+        let mut state = State::new(&classes, &qf, &huf);
+        state.baselines.insert(43, vec![10].into());
+        state.baseline_entries = vec![vec![20].into(), vec![30].into()];
         state.alternate_baselines.insert(98, 1);
         assert_eq!(state.baseline(98, 43).unwrap(), Some([30].as_slice()));
         assert_eq!(state.baseline(99, 43).unwrap(), Some([10].as_slice()));
@@ -9634,30 +9602,8 @@ mod pass7_smallpath_compact_tests {
             .map(|c| Some(ClassAg2FieldLookup::from_serializer(&c.serializer, &wanted_set)))
             .collect();
 
-        let mut st_ser = State {
-            classes: &builder.classes,
-            qf: &builder.qf,
-            huf: &builder.huf,
-            entities: ahash::AHashMap::new(),
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            non_transmitted: BTreeSet::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
-        let mut st_walk = State {
-            classes: &builder.classes,
-            qf: &builder.qf,
-            huf: &builder.huf,
-            entities: ahash::AHashMap::new(),
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            non_transmitted: BTreeSet::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
+        let mut st_ser = builder.empty_state();
+        let mut st_walk = builder.empty_state();
 
         let events_list = entity_events(&demo, &idx).unwrap();
         let first_pawn = events_list
@@ -9774,7 +9720,7 @@ mod pass7_smallpath_compact_tests {
                                     -1,
                                     i32::MIN,
                                     i32::MAX,
-                                    WriteFilter::None,
+                                    WriteFilter::OnlyNames(&[]),
                                     &mut rw_ser,
                                     Some((&wanted_set, &class_mask, Some(&lookups), &mut ag2_ser)),
                                     None,
@@ -9795,7 +9741,7 @@ mod pass7_smallpath_compact_tests {
                                     -1,
                                     i32::MIN,
                                     i32::MAX,
-                                    WriteFilter::None,
+                                    WriteFilter::OnlyNames(&[]),
                                     &mut rw_walk,
                                     Some((&wanted_set, &class_mask, None, &mut ag2_walk)),
                                     None,

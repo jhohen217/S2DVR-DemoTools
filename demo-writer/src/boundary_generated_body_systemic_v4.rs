@@ -1195,8 +1195,7 @@ pub fn borrow_systemic_generated_body_state_v4(
         );
         writes.extend(borrow_generated_body_state(target, donor, &group.mappings)?);
     }
-    let index = index::DemoIndex::build(target)?;
-    let boundary = BoundaryBuilder::new(target, &index)?;
+    let boundary = BoundaryBuilder::new_schema_only(target)?;
     for seam in &c.restore_seams {
         for actor in &seam.actors {
             ensure!(

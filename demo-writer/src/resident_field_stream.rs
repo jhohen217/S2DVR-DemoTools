@@ -71,7 +71,7 @@ pub fn write_resident_field_stream_with_packet_roles(
     let last_frame: BTreeMap<_, _> = idx.frames.iter().filter(|f|
         matches!(f.cmd, frame::CMD_PACKET | frame::CMD_SIGNON_PACKET | frame::CMD_FULL_PACKET))
         .map(|f| (f.tick(), f.index)).collect();
-    let builder = boundary::BoundaryBuilder::new(demo, &idx)?;
+    let builder = boundary::BoundaryBuilder::new_schema_only(demo)?;
     let mut editor = boundary::EntityEditor::new(&builder, boundary::EntityEdit::default());
     let mut tables = boundary::Tables::default();
     let mut decoder = snap::raw::Decoder::new();
@@ -158,7 +158,7 @@ pub fn audit_resident_field_groups_with_packet_roles(
         })
         .map(|f| (f.tick(), f.index))
         .collect();
-    let builder = boundary::BoundaryBuilder::new(demo, &idx)?;
+    let builder = boundary::BoundaryBuilder::new_schema_only(demo)?;
     let mut editor = boundary::EntityEditor::new(&builder, boundary::EntityEdit::default());
     editor.set_watched_audit_ids(watched_ids);
     let mut tables = boundary::Tables::default();

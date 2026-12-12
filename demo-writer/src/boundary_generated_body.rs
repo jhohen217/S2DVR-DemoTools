@@ -263,8 +263,7 @@ fn body_table_message(
 ) -> Result<()> {
     tables.message(message)?;
     if message.msg_type == 51 {
-        state.baselines.clear();
-        state.baseline_entries.clear();
+        state.clear_baselines();
         state.alternate_baselines.clear();
     }
     state.tables(&tables.snapshot);
@@ -280,8 +279,8 @@ fn borrow_body(
     ensure!(!mappings.is_empty(), "generated body mappings are empty");
     let tidx = index::DemoIndex::build(target)?;
     let didx = index::DemoIndex::build(donor)?;
-    let tb = BoundaryBuilder::new(target, &tidx)?;
-    let db = BoundaryBuilder::new(donor, &didx)?;
+    let tb = BoundaryBuilder::new_schema_only(target)?;
+    let db = BoundaryBuilder::new_schema_only(donor)?;
     let tflat = flattened(target, &tidx)?;
     let dflat = flattened(donor, &didx)?;
     let mut requested = BTreeSet::new();
@@ -341,18 +340,7 @@ fn borrow_body(
             requested.insert((tick.donor_tick, map.donor_entity));
         }
     }
-    let mut state = State {
-        classes: &db.classes,
-        qf: &db.qf,
-        huf: &db.huf,
-        entities: ahash::AHashMap::new(),
-        baselines: BTreeMap::new(),
-        baseline_entries: Vec::new(),
-        alternate_baselines: BTreeMap::new(),
-        non_transmitted: BTreeSet::new(),
-        template: None,
-        decoded_class_baselines: ahash::AHashMap::new(),
-    };
+    let mut state = db.empty_state();
     let mut tables = Tables::default();
     let mut snapshots: BTreeMap<(i32, i32), (u32, u32, BTreeMap<SmallPath, Bits>)> = BTreeMap::new();
     for frame in &didx.frames {
@@ -504,18 +492,7 @@ mod tests {
             idx: 0,
             map: Default::default(),
         };
-        let mut state = State {
-            classes: &[],
-            qf: &qf,
-            huf: &[],
-            entities: ahash::AHashMap::new(),
-            baselines: BTreeMap::new(),
-            baseline_entries: Vec::new(),
-            alternate_baselines: BTreeMap::new(),
-            non_transmitted: BTreeSet::new(),
-            template: None,
-            decoded_class_baselines: ahash::AHashMap::new(),
-        };
+        let mut state = State::new(&[], &qf, &[]);
         let create = csgoproto::CsvcMsgCreateStringTable {
             name: Some("instancebaseline".into()),
             num_entries: Some(1),
@@ -531,7 +508,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(state.baselines.get(&45), Some(&vec![1]));
+        assert_eq!(state.baselines.get(&45).map(AsRef::as_ref), Some(&[1u8][..]));
         let update = csgoproto::CsvcMsgUpdateStringTable {
             table_id: Some(0),
             num_changed_entries: Some(1),
@@ -547,7 +524,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(state.baselines.get(&45), Some(&vec![2]));
+        assert_eq!(state.baselines.get(&45).map(AsRef::as_ref), Some(&[2u8][..]));
         state.alternate_baselines.insert(165, 0);
         body_table_message(
             &mut tables,

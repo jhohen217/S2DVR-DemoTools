@@ -275,8 +275,7 @@ pub fn borrow_generated_body_native_zero_exit(
             proof.scopes.contains(&(map.target_entity, restore_tick)),
             "native restore scope absent"
         );
-        let tidx = index::DemoIndex::build(target)?;
-        let tb = BoundaryBuilder::new(target, &tidx)?;
+        let tb = BoundaryBuilder::new_schema_only(target)?;
         let names = map
             .target_paths
             .iter()

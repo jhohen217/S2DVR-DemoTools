@@ -54,8 +54,7 @@ fn inspect_one(editor: &mut EntityEditor<'_>, write: &ScheduledFieldWrite) -> Re
 /// Applying still performs full generation/presence/create/overlap checks.
 pub fn inspect_scheduled_scalar_encodings(demo:&[u8],writes:&[ScheduledFieldWrite]) -> Result<Vec<ScheduledScalarEncodingAudit>> {
     ensure!(!writes.is_empty(),"scalar encoding request is empty");
-    let idx=index::DemoIndex::build(demo)?;
-    let schema=BoundaryBuilder::new(demo,&idx)?;
+    let schema=BoundaryBuilder::new_schema_only(demo)?;
     let mut editor=EntityEditor::new(&schema,EntityEdit::default());
     let mut keys=BTreeSet::new();
     writes.iter().map(|write| {

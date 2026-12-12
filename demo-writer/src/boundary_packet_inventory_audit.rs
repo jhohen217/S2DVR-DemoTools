@@ -50,19 +50,8 @@ struct InventorySnapshot {
 /// its complete message list has advanced the persistent source state.
 pub fn write_packet_inventory_economy_jsonl<W: Write>(demo: &[u8], output: &mut W) -> Result<()> {
     let idx = index::DemoIndex::build(demo)?;
-    let builder = BoundaryBuilder::new(demo, &idx)?;
-    let mut state = State {
-        non_transmitted: BTreeSet::new(),
-        entities: ahash::AHashMap::new(),
-        classes: &builder.classes,
-        qf: &builder.qf,
-        huf: &builder.huf,
-        baselines: BTreeMap::new(),
-        baseline_entries: Vec::new(),
-        alternate_baselines: BTreeMap::new(),
-        template: None,
-        decoded_class_baselines: ahash::AHashMap::new(),
-    };
+    let builder = BoundaryBuilder::new_schema_only(demo)?;
+    let mut state = builder.empty_state();
     let mut tables = Tables::default();
     let mut prior_inventories: BTreeMap<i32, InventorySnapshot> = BTreeMap::new();
     let mut pending_stale_rows = Vec::<Value>::new();
