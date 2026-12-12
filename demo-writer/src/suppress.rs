@@ -96,74 +96,53 @@ pub fn entity_index(handle: u32) -> i32 {
     (handle & 0x7FF) as i32
 }
 
-/// Each player's weapon attack overlay clip, by pawn entity.
-///
-/// The firing animation is a permanent overlay whose playback time restarts on each trigger pull,
-/// and the clip differs per weapon, so it is identified rather than named: the sampler whose time
-/// runs backwards on the ticks that player fired. Reacting to those restarts one at a time does not
-/// stop the animation — the next update carries it playing on from wherever it restarted — so what
-/// this is for is knowing which clip to hold still for the whole burst.
-pub fn attack_overlay_clips(
+/// Identify the selected pawn's attack overlays from the entire recording.
+/// A layer can restart once per burst, so even one restart near a shot counts.
+pub(crate) fn attack_overlay_clips(
     demo: &[u8],
     index: &DemoIndex,
-    boundary: &crate::boundary::BoundaryBuilder,
-) -> Result<BTreeMap<i32, BTreeSet<u32>>> {
-    let mut out = BTreeMap::new();
-    let by_entity = {
-        let mut map: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
-        for shot in shots(demo, index)? {
-            map.entry(shot.entity_index).or_default().insert(shot.tick);
-        }
-        map
-    };
-    for (entity, firing) in &by_entity {
-        let writes = crate::boundary::field_writes(demo, index, *entity, i32::MIN, i32::MAX)?;
-        let mut tracker = crate::poserecipe::PoseTracker::default();
-        let mut tick = i32::MIN;
-        // Restarts on a firing tick, against restarts anywhere, per clip. A firing animation is
-        // made of more than one layer — a weapon overlay and an upper body overlay fire together —
-        // so taking only the best scoring clip leaves the others playing. That is worth being
-        // explicit about: it is exactly how two shots per burst survived a fix that removed the
-        // rest.
-        let mut score: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
-        let near = |at: i32| firing.iter().any(|shot| (at - shot).abs() <= 2);
-        for write in &writes {
-            if write.tick != tick {
-                if tick != i32::MIN {
-                    let firing = near(tick);
-                    for restart in tracker.step() {
-                        let entry = score.entry(restart.clip).or_default();
-                        entry.0 += 1;
-                        if firing {
-                            entry.1 += 1;
-                        }
-                    }
-                }
-                tick = write.tick;
-            }
+    entity: i32,
+    shots: &[Shot],
+) -> Result<BTreeSet<u32>> {
+    let firing: BTreeSet<_> = shots
+        .iter()
+        .filter(|shot| shot.entity_index == entity)
+        .map(|shot| shot.tick)
+        .collect();
+    let writes = crate::boundary::field_writes(demo, index, entity, i32::MIN, i32::MAX)?;
+    // Multiple layers can restart together. Keep all matching clips.
+    Ok(pose_restarts(&writes).1.into_iter()
+        .filter(|(tick, _)| near_shot(&firing, *tick))
+        .map(|(_, restart)| restart.clip)
+        .collect())
+}
+
+pub(crate) fn near_shot(firing: &BTreeSet<i32>, tick: i32) -> bool {
+    firing.range(tick.saturating_sub(2)..=tick.saturating_add(2)).next().is_some()
+}
+
+/// Both the overlay report and suppression must see the same completed ticks,
+/// including the last tick when there is no following write to flush it.
+pub(crate) fn pose_restarts(
+    writes: &[crate::boundary::FieldWrite],
+) -> (usize, Vec<(i32, crate::poserecipe::Restart)>) {
+    let mut tracker = crate::poserecipe::PoseTracker::default();
+    let mut decoded = 0;
+    let mut restarts = Vec::new();
+    for group in writes.chunk_by(|a, b| a.tick == b.tick) {
+        for write in group {
             apply_pose_write(&mut tracker, write);
         }
-        // A clip counts as part of the firing animation when it restarts on a shot at least once
-        // and does so mostly on shots. The second test is what keeps ordinary looping animations
-        // out: a walk cycle restarts constantly and only occasionally lands near a trigger pull.
-        // Requiring two firing restarts instead of one looked safer and was not — a layer that
-        // plays across a whole burst restarts only at its start, and excluding it left a visible
-        // shot.
-        let clips: BTreeSet<u32> = score
-            .into_iter()
-            .filter(|(_, (_total, on_shot))| *on_shot >= 1)
-            .map(|(clip, _)| clip)
-            .collect();
-        if !clips.is_empty() {
-            out.insert(*entity, clips);
+        if let Some(found) = tracker.step() {
+            decoded += 1;
+            restarts.extend(found.into_iter().map(|restart| (group[0].tick, restart)));
         }
     }
-    let _ = boundary;
-    Ok(out)
+    (decoded, restarts)
 }
 
 /// Feed one census write into a recipe tracker, if it is one of the three the recipe uses.
-pub fn apply_pose_write(
+fn apply_pose_write(
     tracker: &mut crate::poserecipe::PoseTracker,
     write: &crate::boundary::FieldWrite,
 ) {
@@ -177,7 +156,7 @@ pub fn apply_pose_write(
         "m_topology" => {
             if let (Some(&slot), Some(raw)) = (
                 write.path.get(2),
-                crate::boundary::binary_block_of(&write.value),
+                crate::boundary::binary_block(&write.bits),
             ) {
                 tracker.set_topology(slot as u32, raw);
             }

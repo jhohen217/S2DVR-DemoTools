@@ -990,19 +990,16 @@ fn cmd_suppress(
         );
     }
 
-    let targeted = shots
-        .iter()
-        .filter(|s| s.entity_index == entity_index && s.tick >= from_tick && s.tick <= to_tick)
-        .count();
-    if targeted == 0 {
-        bail!("entity {entity_index} fired no shots in ticks {from_tick}..{to_tick}");
-    }
-
     let shot_ticks = shots
         .iter()
         .filter(|s| s.entity_index == entity_index && s.tick >= from_tick && s.tick <= to_tick)
         .map(|s| s.tick)
         .collect::<Vec<_>>();
+    let targeted = shot_ticks.len();
+    if targeted == 0 {
+        bail!("entity {entity_index} fired no shots in ticks {from_tick}..{to_tick}");
+    }
+
     let orphans = suppress::orphaned_damage(&demo, &index, entity_index, &shot_ticks, 4)?;
     if !orphans.is_empty() {
         println!(
@@ -1106,31 +1103,13 @@ fn cmd_suppress(
         }
     }
     let weapon_targets = targets.len().saturating_sub(1);
-    let pulse_targets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
-    let mut editor = boundary::EntityEditor::new(
+    let mut editor = boundary::EntityEditor::for_suppression(
         &builder,
         boundary::EntityEdit {
             targets,
-            model_remap: Default::default(),
-            audit_model_generations: false,
-            pawn_mesh_group_remaps: Default::default(),
-            pose_seed: None,
-            default_controller_seed: None,
-            weapon_timing_seed: None,
-            hud_weapon_state_seed: None,
-            scheduled_writes: Default::default(),
-            scheduled_write_is_create: Default::default(),
-            audit_entity_fields: Default::default(),
-            allow_scheduled_create_writes: false,
-            replace_scheduled_delta_writes: false,
-            create_only_scheduled_writes: false,
-            drop_class_ids: Default::default(),
-            drop_class_ticks: Default::default(),
-            skip_verify_rebuilt: false,
             from_tick,
             to_tick,
-            pulse_targets,
-            pulse_ticks: shot_ticks.iter().copied().collect(),
+            pulse_ticks: shot_ticks.into_iter().collect(),
             freeze_overlay: if effects_only {
                 Default::default()
             } else {
@@ -1163,11 +1142,14 @@ fn cmd_suppress(
             overlay_clip: if effects_only {
                 Default::default()
             } else {
-                suppress::attack_overlay_clips(&demo, &index, &builder)?
-                    .into_iter()
-                    .filter(|(entity, _)| *entity == entity_index)
-                    .collect()
+                let clips = suppress::attack_overlay_clips(&demo, &index, entity_index, &shots)?;
+                if clips.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    BTreeMap::from([(entity_index, clips)])
+                }
             },
+            ..Default::default()
         },
     );
 
@@ -1347,7 +1329,7 @@ fn cmd_suppress(
         println!("  user commands        {stripped_commands} message(s) removed entirely");
     }
     println!(
-        "  attack overlay       {} restart(s) held, {} unreachable",
+        "  attack overlay       {} sampler updates held, {} unreachable",
         editor.stats.overlays_frozen, editor.stats.overlays_missed
     );
     println!("  frames rewritten     {}", stats.frames_rewritten);
@@ -1370,13 +1352,6 @@ fn cmd_suppress(
     if effects_only {
         println!("\nEntity state was left alone (--effects-only): the shots-fired counter, the");
         println!("recoil punch and the magazine still change on these ticks.");
-    } else {
-        println!(
-            "\nThe animation pose itself is still transmitted: m_SerializePoseRecipeAG2Dynamic"
-        );
-        println!(
-            "and m_networkAnimTiming are opaque serialized animation data and are not edited."
-        );
     }
     Ok(())
 }
@@ -2006,88 +1981,37 @@ fn cmd_overlay(
     let demo = map_demo(path)?;
     let index = DemoIndex::build(&demo)?;
 
-    let (shot_demo, shot_index) = match shots_from {
+    let shots = match shots_from {
         Some(source) => {
             let mapped = map_demo(source)?;
-            let built = DemoIndex::build(&mapped)?;
-            (mapped, built)
+            suppress::shots(&mapped, &DemoIndex::build(&mapped)?)?
         }
-        None => (map_demo(path)?, DemoIndex::build(&demo)?),
+        None => suppress::shots(&demo, &index)?,
     };
-    let firing: std::collections::BTreeSet<i32> = suppress::shots(&shot_demo, &shot_index)?
+    let firing: std::collections::BTreeSet<i32> = shots
         .into_iter()
         .filter(|shot| shot.entity_index == entity)
         .map(|shot| shot.tick)
         .collect();
 
     let writes = boundary::field_writes(&demo, &index, entity, from, to)?;
-    let mut tracker = poserecipe::PoseTracker::default();
-    let mut tick = i32::MIN;
-    let mut restarts: Vec<(i32, poserecipe::Restart)> = Vec::new();
-    let mut decoded_ticks = 0usize;
-
-    for write in &writes {
-        if write.tick != tick {
-            if tick != i32::MIN {
-                if tracker.samplers().is_some() {
-                    decoded_ticks += 1;
-                }
-                for restart in tracker.step() {
-                    restarts.push((tick, restart));
-                }
-            }
-            tick = write.tick;
-        }
-        let bare = write.name.rsplit('.').next().unwrap_or(write.name.as_str());
-        let number = write
-            .value
-            .split_once('(')
-            .and_then(|(_, rest)| rest.strip_suffix(')'))
-            .and_then(|inner| inner.parse::<f64>().ok());
-        match bare {
-            "m_topology" => {
-                if let (Some(&slot), Some(raw)) =
-                    (write.path.get(2), boundary::binary_block_of(&write.value))
-                {
-                    tracker.set_topology(slot as u32, raw);
-                }
-            }
-            "m_SerializePoseRecipeAG2Dynamic" => {
-                if let (Some(&i), Some(value)) = (write.path.last(), number) {
-                    if i >= 0 {
-                        tracker.set_byte(i as usize, value as u8);
-                    }
-                }
-            }
-            "m_nSerializePoseRecipeAG2ActiveSlot" => {
-                if let Some(value) = number {
-                    tracker.set_active(value as u32);
-                }
-            }
-            _ => {}
-        }
-    }
-    if tick != i32::MIN {
-        for restart in tracker.step() {
-            restarts.push((tick, restart));
-        }
-    }
+    let (decoded_ticks, restarts) = suppress::pose_restarts(&writes);
 
     println!("file   {}", path.display());
     println!("entity {entity}");
     println!("  shots recorded     {}", firing.len());
     anyhow::ensure!(
         !firing.is_empty(),
-        "no shots to check against — pass --shots-from with the unedited demo, or this check          passes for the wrong reason"
+        "no shots to check against — pass --shots-from with the unedited demo, or this check passes for the wrong reason"
     );
     println!("  ticks decoded      {decoded_ticks}");
 
-    let near = |tick: i32| firing.iter().any(|shot| (tick - shot).abs() <= 2);
+    anyhow::ensure!(decoded_ticks > 0, "no pose samples decoded for this entity and tick range");
     let mut per_clip: std::collections::BTreeMap<u32, (usize, usize, usize)> = Default::default();
     for (tick, restart) in &restarts {
         let entry = per_clip.entry(restart.clip).or_default();
         entry.0 += 1;
-        if near(*tick) {
+        if suppress::near_shot(&firing, *tick) {
             entry.1 += 1;
             if restart.is_new() {
                 entry.2 += 1;
@@ -2104,7 +2028,7 @@ fn cmd_overlay(
     match ranked.first() {
         Some((clip, (_, on_shot, fresh))) if *on_shot > 0 => {
             println!(
-                "\nattack overlay: clip {clip}, starting {on_shot} time(s) on a shot                  ({fresh} of them the first of a burst)."
+                "\nattack overlay: clip {clip}, starting {on_shot} time(s) on a shot ({fresh} of them the first of a burst)."
             );
         }
         _ => println!("\nno attack overlay starts on any recorded shot."),

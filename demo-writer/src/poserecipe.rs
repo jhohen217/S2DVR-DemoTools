@@ -650,10 +650,8 @@ impl PoseTracker {
     }
 
     /// Advance to the current state, reporting any sampler whose time went backwards.
-    pub fn step(&mut self) -> Vec<Restart> {
-        let Some(found) = self.samplers() else {
-            return Vec::new();
-        };
+    pub fn step(&mut self) -> Option<Vec<Restart>> {
+        let found = self.samplers()?;
         let mut restarts = Vec::new();
         for sampler in &found {
             match self.previous.get(&sampler.clip) {
@@ -676,7 +674,7 @@ impl PoseTracker {
             }
         }
         self.previous = found.iter().map(|s| (s.clip, s.time)).collect();
-        restarts
+        Some(restarts)
     }
 }
 

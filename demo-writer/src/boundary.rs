@@ -940,19 +940,6 @@ struct Entity {
 /// a binary block is a varint length followed by that many bytes.
 /// The bytes behind a census value rendered as `Bytes(<hex>)`.
 ///
-/// The census formats a binary block for a person to read, so anything consuming it programmatically
-/// has to turn it back. Kept next to the encoder it mirrors.
-pub fn binary_block_of(value: &str) -> Option<Vec<u8>> {
-    let inner = value.strip_prefix("Bytes(")?.strip_suffix(')')?;
-    if inner.len() % 2 != 0 {
-        return None;
-    }
-    (0..inner.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(inner.get(at..at + 2)?, 16).ok())
-        .collect()
-}
-
 /// How far from a discharge a restart may land and still be the shot's own animation. The overlay
 /// is retriggered as the shot is fired, and entity updates and discharges do not always share a
 /// tick exactly.
@@ -996,7 +983,7 @@ fn read_time(payload: &[u8], time_at: u32) -> Option<u32> {
     Some(value)
 }
 
-fn binary_block(bits: &Bits) -> Option<Vec<u8>> {
+pub(crate) fn binary_block(bits: &Bits) -> Option<Vec<u8>> {
     let bytes = &bits.bytes;
     let mut at = 0usize;
     let mut length = 0usize;
@@ -3364,12 +3351,6 @@ pub const WEAPON_DEPLOY_FIELDS: [&str; 4] = [
     "m_flWatTickOffset",
 ];
 
-/// Whether a field is the pawn's active weapon handle.
-fn is_active_weapon_field(field: &Field) -> bool {
-    let full = field_name(field);
-    full.rsplit('.').next().unwrap_or(full.as_str()) == "m_hActiveWeapon"
-}
-
 /// The value `m_iWeaponGameplayAnimState` carries while a weapon is being fired.
 ///
 /// The same field also carries holstering and deploying, so dropping it wholesale stops a weapon
@@ -3377,14 +3358,16 @@ fn is_active_weapon_field(field: &Field) -> bool {
 /// Only the firing value is ours to remove.
 const WEAPON_STATE_FIRING: i64 = 100;
 
-fn is_weapon_state_field(field: &Field) -> bool {
-    let full = field_name(field);
-    full.rsplit('.').next().unwrap_or(full.as_str()) == "m_iWeaponGameplayAnimState"
-}
-
-fn is_clip_field(field: &Field) -> bool {
-    let full = field_name(field);
-    full.rsplit('.').next().unwrap_or(full.as_str()) == "m_iClip1"
+// Absolute ticks keep the phase independent of the edit window.
+fn spin_yaw_at(tick: i32, rate: f32) -> f32 {
+    let yaw = (tick as f32 * rate) % 360.0;
+    if yaw > 180.0 {
+        yaw - 360.0
+    } else if yaw < -180.0 {
+        yaw + 360.0
+    } else {
+        yaw
+    }
 }
 
 fn as_integer(value: &Variant) -> Option<i64> {
@@ -4299,13 +4282,11 @@ impl EntityEdit {
 }
 
 impl EntityEdit {
-    fn drops(&self, entity: i32, field: &Field, tick: i32, key: &[i32]) -> bool {
-        let full = field_name(field);
-        let bare = full.rsplit('.').next().unwrap_or(full.as_str());
+    fn drops(&self, entity: i32, full: &str, bare: &str, tick: i32, key: &[i32]) -> bool {
         let matches = |fields: &Vec<String>| {
             fields
                 .iter()
-                .any(|wanted| wanted == &full || wanted == bare)
+                .any(|wanted| wanted == full || wanted == bare)
         };
         if self.targets.get(&entity).is_some_and(matches) {
             return true;
@@ -4690,6 +4671,8 @@ fn splice_packet_entities_wire(
 pub struct EntityEditor<'a> {
     state: State<'a>,
     edit: EntityEdit,
+    // CLI suppression has no resident-field audits or global model census.
+    suppression_only: bool,
     /// Last explicitly written model handle for each entity/model field.
     model_handles: BTreeMap<(i32, Vec<i32>), u64>,
     /// Slot-stream mode: the slot table as last written for the seeded pawn.
@@ -4968,6 +4951,7 @@ impl<'a> EntityEditor<'a> {
         Self {
             state: builder.empty_state(),
             edit,
+            suppression_only: false,
             model_handles: BTreeMap::new(),
             scheduled_applied,
             scheduled_by_tick_entity,
@@ -5046,6 +5030,23 @@ impl<'a> EntityEditor<'a> {
             scheduled_by_tick_entity,
             ScheduledWritesStore::Owned,
         )
+    }
+
+    /// Only for the suppress command. Other callers may need arbitrary resident
+    /// fields later, even if the current packet has no edits.
+    pub(crate) fn for_suppression(builder: &'a BoundaryBuilder, edit: EntityEdit) -> Self {
+        let mut editor = Self::new(builder, edit);
+        let edit = &editor.edit;
+        editor.suppression_only = edit.audit_entity_fields.is_empty()
+            && edit.scheduled_writes.is_empty()
+            && edit.model_remap.is_empty()
+            && !edit.audit_model_generations
+            && edit.pawn_mesh_group_remaps.is_empty()
+            && edit.pose_seed.is_none()
+            && edit.default_controller_seed.is_none()
+            && edit.weapon_timing_seed.is_none()
+            && edit.hud_weapon_state_seed.is_none();
+        editor
     }
 
     pub(crate) fn new_shared_scheduled(
@@ -5596,7 +5597,6 @@ impl<'a> EntityEditor<'a> {
         pose: &[(usize, PoseWrite)],
     ) -> Result<Vec<(usize, Bits)>> {
         let tracker = self.poses.entry(id).or_default();
-        let before = tracker.payload().to_vec();
         for (_, write) in pose {
             match write {
                 PoseWrite::Topology { slot, blob } => tracker.set_topology(*slot, blob.clone()),
@@ -5604,7 +5604,11 @@ impl<'a> EntityEditor<'a> {
                 PoseWrite::Active { slot } => tracker.set_active(*slot),
             }
         }
-        let swaps = self.edit.swap_clips.get(&id).cloned().unwrap_or_default();
+        // Always accumulate sparse writes, even when no sampler can be changed.
+        if tick < self.edit.from_tick || tick > self.edit.to_tick {
+            return Ok(Vec::new());
+        }
+        let swaps = self.edit.swap_clips.get(&id);
         // Only this player's own attack overlay is touched. Every looping animation restarts, and
         // holding them all would lock the player's legs as surely as it stops the gun.
         let sweeping = matches!(self.edit.aim_sweep, Some((swept, _)) if swept == id)
@@ -5612,28 +5616,25 @@ impl<'a> EntityEditor<'a> {
             || matches!(self.edit.aim_offset, Some((nudged, _, _)) if nudged == id)
             || matches!(self.edit.aim_weights, Some((weighted, _)) if weighted == id)
             || matches!(self.edit.aim_mode, Some((moded, _)) if moded == id);
-        let overlay = match self.edit.overlay_clip.get(&id) {
-            Some(overlay) => overlay.clone(),
-            None if swaps.is_empty() && !sweeping => return Ok(Vec::new()),
-            None => Default::default(),
-        };
-        let firing = self
-            .edit
-            .pulse_ticks
-            .range(tick - OVERLAY_SHOT_SLACK..=tick + OVERLAY_HOLD_AFTER)
-            .next()
-            .is_some();
+        let overlay = self.edit.overlay_clip.get(&id);
+        let firing = overlay.is_some()
+            && self.edit.pulse_ticks
+                .range(tick.saturating_sub(OVERLAY_SHOT_SLACK)..=tick.saturating_add(OVERLAY_HOLD_AFTER))
+                .next()
+                .is_some();
+        let swapping = swaps.is_some_and(|clips| !clips.is_empty());
+        if !firing && !swapping && !sweeping {
+            return Ok(Vec::new());
+        }
         let found = tracker.samplers().unwrap_or_default();
-        tracker.step();
-        let in_range = tick >= self.edit.from_tick && tick <= self.edit.to_tick;
         // Pin the overlay to the end of its clip on every firing tick, not merely where it
         // restarts. An animation held at its last frame has nothing left to show.
         // The overlay is pinned only while firing; a clip substitution applies whenever the clip
         // is on screen, which is most of the time and nowhere near a shot.
-        let restarts: Vec<crate::poserecipe::Restart> = if firing && in_range {
+        let restarts: Vec<crate::poserecipe::Restart> = if firing {
             found
                 .iter()
-                .filter(|s| overlay.contains(&s.clip) && s.time != OVERLAY_HELD_TIME)
+                .filter(|s| overlay.is_some_and(|clips| clips.contains(&s.clip)) && s.time != OVERLAY_HELD_TIME)
                 .map(|s| crate::poserecipe::Restart {
                     clip: s.clip,
                     was: Some(OVERLAY_HELD_TIME),
@@ -5646,7 +5647,7 @@ impl<'a> EntityEditor<'a> {
         };
         // The aim sweep applies on every tick, not only where an overlay restarts — it is a
         // continuous steer rather than a reaction to a shot.
-        if restarts.is_empty() && (swaps.is_empty() || !in_range) && !(sweeping && in_range) {
+        if restarts.is_empty() && !swapping && !sweeping {
             return Ok(Vec::new());
         }
         let mut patches: Vec<(usize, Bits)> = Vec::new();
@@ -5923,7 +5924,7 @@ impl<'a> EntityEditor<'a> {
         // Clip substitutions first: they change no length and do not disturb where anything sits,
         // so the overlay pin below still reads the offsets it computed.
         for sampler in &found {
-            let Some(&want) = swaps.get(&sampler.clip) else {
+            let Some(&want) = swaps.and_then(|clips| clips.get(&sampler.clip)) else {
                 continue;
             };
             let mut patched = payload.clone();
@@ -5966,7 +5967,6 @@ impl<'a> EntityEditor<'a> {
                 Some(was) => was,
                 None => u16::MAX as u32,
             };
-            let _ = &before;
             let touched = crate::poserecipe::time_bytes(restart.time_at);
             let mut patched = payload.clone();
             if crate::poserecipe::write_time(&mut patched, restart.time_at, was).is_err() {
@@ -6995,6 +6995,9 @@ impl<'a> EntityEditor<'a> {
         let mut id = -1;
         let class_bits = (self.state.classes.len() as f32).log2().ceil() as u32;
         let mut dropped = 0usize;
+        // A later clip correction or topology restore can still change an
+        // packet outside the window. Save offsets until we know whether it is emitted.
+        let mut deferred = Vec::new();
         let mut entries: Vec<RewrittenEntity> =
             Vec::with_capacity(msg.updated_entries() as usize + self.scheduled_by_tick_entity.entity_count(tick));
 
@@ -7021,6 +7024,18 @@ impl<'a> EntityEditor<'a> {
                 }
                 continue;
             }
+            let freezing =
+                self.edit.freeze_overlay.contains(&id) || self.edit.append_clip.contains_key(&id);
+            // Clip credits and sparse poses span the whole recording. A skipped
+            // selection can occur on any pawn, so keep all updates in that window.
+            let defer = self.suppression_only
+                && !freezing
+                && !self.edit.targets.contains_key(&id)
+                && (!watching || (self.edit.skip_weapons.is_empty()
+                    && !self.edit.pulse_targets.contains_key(&id)
+                    && !self.edit.add_stickers.contains_key(&id)
+                    && !self.edit.swap_paint.contains_key(&id)
+                    && !matches!(self.edit.spin, Some((spun, _)) if spun == id)));
             if command == 2 {
                 let class = self.state.read_class(&mut reader, class_bits)?;
                 let serial = reader.read_nbits(17)?;
@@ -7039,6 +7054,17 @@ impl<'a> EntityEditor<'a> {
             } else if msg.has_pvs_vis_bits_deprecated() != 0 {
                 let pvs = reader.read_nbits(2)?;
                 entry.pvs = Some(pvs);
+            }
+
+            if defer {
+                let class = self.state.entities.get(&id).context("update before entity create")?.class;
+                let serializer = &self.state.classes[class as usize].serializer;
+                let start = reader.bit_pos();
+                skip_entity_fields(&mut reader, serializer, self.state.qf, self.state.huf, &mut paths_buf)?;
+                ensure!(reader.bit_pos() <= data.len() * 8, "truncated fields for entity {id}");
+                deferred.push((entries.len(), start, class));
+                entries.push(entry);
+                continue;
             }
 
             let mut scheduled_for_entity = Vec::new();
@@ -7103,6 +7129,9 @@ impl<'a> EntityEditor<'a> {
                 .context("update before entity create")?;
             let serializer = &self.state.classes[entity.class as usize].serializer;
             let editing = watching;
+            let spin_yaw = self.edit.spin
+                .filter(|(spun, _)| editing && *spun == id)
+                .map(|(_, rate)| spin_yaw_at(tick, rate));
 
             let mut kept: Vec<(Vec<i32>, Bits)> = Vec::new();
             let mut saw_angle = false;
@@ -7111,12 +7140,11 @@ impl<'a> EntityEditor<'a> {
             let mut sticker_base: Option<i32> = None;
             // Pose writes have to be collected for anything that edits the recipe, not only for
             // an overlay freeze — an append needs the tracker current for the same reason.
-            let freezing =
-                self.edit.freeze_overlay.contains(&id) || self.edit.append_clip.contains_key(&id);
             // Index into `kept` alongside what the write means for the recipe, so the payload can
             // be reconsidered once the whole update is known rather than field by field.
             let mut pose: Vec<(usize, PoseWrite)> = Vec::new();
             paths_into(&mut reader, self.state.huf, &mut paths_buf)?;
+            kept.reserve(paths_buf.len());
             for fp in &paths_buf {
                 let field = find_field(fp, serializer)?;
                 let begin =
@@ -7127,7 +7155,7 @@ impl<'a> EntityEditor<'a> {
 
                 let bits = slice_bits(data, begin, end);
 
-                if key.as_slice() == [12, 17] {
+                if key.as_slice() == [12, 17] && !self.edit.pawn_mesh_group_remaps.is_empty() {
                     let applicable = self
                         .edit
                         .pawn_mesh_group_remaps
@@ -7202,7 +7230,9 @@ impl<'a> EntityEditor<'a> {
                     }
                 }
 
-                if field_name(field).rsplit('.').next() == Some("m_hModel") {
+                let full = field_name_ref(field);
+                let bare = full.rsplit('.').next().unwrap_or(full);
+                if bare == "m_hModel" {
                     if let Variant::U64(old_id) = &value {
                         self.model_handles.insert((id, key.clone()), *old_id);
                         if *old_id != 0 {
@@ -7226,7 +7256,7 @@ impl<'a> EntityEditor<'a> {
 
                 // The magazine is decided rather than simply dropped: it is an absolute count,
                 // and a suppressed shot changes what every later count should say.
-                if self.edit.targets.contains_key(&id) && is_clip_field(field) {
+                if bare == "m_iClip1" && self.edit.targets.contains_key(&id) {
                     if let Some(number) = as_integer(&value) {
                         let action = self
                             .clips
@@ -7250,52 +7280,27 @@ impl<'a> EntityEditor<'a> {
                     }
                 }
 
-                // A steady sweep, written from whichever recorded direction is closest to the one
-                // wanted. The residual is a fraction of a degree, because a round holds thousands
-                // of distinct directions to choose from.
-                if editing {
-                    if let Some((spun, per_tick)) = self.edit.spin {
-                        let name = field_name(field);
-                        let is_view = name.ends_with("m_angEyeAngles");
-                        let is_body = name.ends_with("m_angRotation");
-                        if spun == id && is_view {
-                            self.stats.angles_seen += 1;
+                if let Some(target) = spin_yaw {
+                    let is_view = full.ends_with("m_angEyeAngles");
+                    let is_body = full.ends_with("m_angRotation");
+                    if is_view {
+                        self.stats.angles_seen += 1;
+                    }
+                    if is_view || is_body {
+                        let pitch = self.edit.spin_pitch.unwrap_or(0.0);
+                        let replacement = encode_qangle_pres([pitch, target, 0.0]);
+                        if is_body {
+                            self.spin_body_path = Some(key.clone());
+                            saw_body = true;
+                        } else {
+                            self.spin_path = Some(key.clone());
+                            saw_angle = true;
                         }
-                        if spun == id && (is_view || is_body) {
-                            // Straight off the tick, not an offset from the range start: that
-                            // start defaults to i32::MIN, and subtracting it overflows into a
-                            // target angle that wanders instead of sweeping. Wrapping makes the
-                            // absolute tick perfectly good as a phase.
-                            let wanted = tick as f32 * per_tick;
-                            let wrap = |a: f32| {
-                                let mut d = a % 360.0;
-                                if d > 180.0 {
-                                    d -= 360.0;
-                                } else if d < -180.0 {
-                                    d += 360.0;
-                                }
-                                d
-                            };
-                            let target = wrap(wanted);
-                            // Written exactly rather than chosen from what was recorded. The
-                            // component encoding is a plain linear quantisation, so the wanted
-                            // angle can simply be encoded — which removes both the yaw error and
-                            // the pitch jitter that picking a nearby recorded direction caused.
-                            let pitch = self.edit.spin_pitch.unwrap_or(0.0);
-                            let replacement = encode_qangle_pres([pitch, target, 0.0]);
-                            if is_body {
-                                self.spin_body_path = Some(key.clone());
-                                saw_body = true;
-                            } else {
-                                self.spin_path = Some(key.clone());
-                                saw_angle = true;
-                            }
-                            entity.values.insert(SmallPath::from_slice(&key), replacement.clone());
-                            kept.push((key, replacement));
-                            self.stats.angles_rewritten += 1;
-                            self.substituted = true;
-                            continue;
-                        }
+                        entity.values.insert(SmallPath::from_slice(&key), replacement.clone());
+                        kept.push((key, replacement));
+                        self.stats.angles_rewritten += 1;
+                        self.substituted = true;
+                        continue;
                     }
                 }
 
@@ -7322,8 +7327,6 @@ impl<'a> EntityEditor<'a> {
                 // condition stay as recorded.
                 if editing {
                     if let Some(&kit) = self.edit.swap_paint.get(&id) {
-                        let bare = field_name(field);
-                        let bare = bare.rsplit('.').next().unwrap_or(bare.as_str());
                         let is_attribute_value =
                             bare == "m_iRawValue32" || bare == "m_flInitialValue";
                         if is_attribute_value && key.len() == 3 && key[0] == 90 && key[1] == 0 {
@@ -7342,7 +7345,7 @@ impl<'a> EntityEditor<'a> {
                 // the handle it carries says which.
                 if editing
                     && !self.edit.skip_weapons.is_empty()
-                    && is_active_weapon_field(field)
+                    && bare == "m_hActiveWeapon"
                     && as_integer(&value).is_some_and(|handle| {
                         self.edit
                             .skip_weapons
@@ -7355,7 +7358,7 @@ impl<'a> EntityEditor<'a> {
 
                 // Holstering and deploying share this field with firing, and only firing is ours.
                 if editing
-                    && is_weapon_state_field(field)
+                    && bare == "m_iWeaponGameplayAnimState"
                     && as_integer(&value) != Some(WEAPON_STATE_FIRING)
                 {
                     entity.values.insert(SmallPath::from_slice(&key), bits.clone());
@@ -7363,7 +7366,7 @@ impl<'a> EntityEditor<'a> {
                     continue;
                 }
 
-                if editing && self.edit.drops(id, field, tick, &key) {
+                if editing && self.edit.drops(id, full, bare, tick, &key) {
                     // Dropped from the wire and from the accumulated state together, so a
                     // checkpoint later rebuilt from this state carries the suppressed value too.
                     dropped += 1;
@@ -7382,9 +7385,7 @@ impl<'a> EntityEditor<'a> {
                     _ => {}
                 }
                 if freezing {
-                    let bare = field_name(field);
-                    let bare = bare.rsplit('.').next().unwrap_or(bare.as_str()).to_string();
-                    let note = match (bare.as_str(), &value) {
+                    let note = match (bare, &value) {
                         ("m_topology", _) => binary_block(&bits).and_then(|blob| {
                             key.get(2).map(|slot| PoseWrite::Topology {
                                 slot: *slot as u32,
@@ -7502,68 +7503,21 @@ impl<'a> EntityEditor<'a> {
             // A spin needs a new direction every tick, and the recording only supplies one when
             // the player turned. Where this entry has none, add it: the entity is already in the
             // packet, so this appends a field to an update rather than inventing an update.
-            if let Some((spun, per_tick)) = self.edit.spin {
-                if spun == id
-                    && !saw_angle
-                    && watching
-                    && tick >= self.edit.from_tick
-                    && tick <= self.edit.to_tick
-                {
-                    if let Some(path) = self.spin_path.clone() {
-                        let wrap = |a: f32| {
-                            let mut d = a % 360.0;
-                            if d > 180.0 {
-                                d -= 360.0;
-                            } else if d < -180.0 {
-                                d += 360.0;
-                            }
-                            d
-                        };
-                        let target = wrap(tick as f32 * per_tick);
-                        let pitch = self.edit.spin_pitch.unwrap_or(0.0);
-                        let bits = encode_qangle_pres([pitch, target, 0.0]);
-                        let at = kept
-                            .iter()
-                            .position(|(key, _)| *key > path)
-                            .unwrap_or(kept.len());
-                        if let Some(entity) = self.state.entities.get_mut(&id) {
-                            entity.values.insert(SmallPath::from_slice(&path), bits.clone());
-                        }
-                        kept.insert(at, (path, bits));
-                        self.stats.angles_injected += 1;
-                        self.substituted = true;
+            if let Some(yaw) = spin_yaw {
+                // Missing body rotations use level pitch even when the view is tilted.
+                for (seen, path, pitch) in [
+                    (saw_angle, &self.spin_path, self.edit.spin_pitch.unwrap_or(0.0)),
+                    (saw_body, &self.spin_body_path, 0.0),
+                ] {
+                    let Some(path) = path.as_ref().filter(|_| !seen) else { continue };
+                    let bits = encode_qangle_pres([pitch, yaw, 0.0]);
+                    let at = kept.iter().position(|(key, _)| key > path).unwrap_or(kept.len());
+                    if let Some(entity) = self.state.entities.get_mut(&id) {
+                        entity.values.insert(SmallPath::from_slice(path), bits.clone());
                     }
-                }
-                // The model's own rotation needs filling on the same ticks, or the body stutters
-                // while the view turns smoothly.
-                if spun == id
-                    && !saw_body
-                    && watching
-                    && tick >= self.edit.from_tick
-                    && tick <= self.edit.to_tick
-                {
-                    if let Some(path) = self.spin_body_path.clone() {
-                        let wrap = |a: f32| {
-                            let mut d = a % 360.0;
-                            if d > 180.0 {
-                                d -= 360.0;
-                            } else if d < -180.0 {
-                                d += 360.0;
-                            }
-                            d
-                        };
-                        let bits = encode_qangle_pres([0.0, wrap(tick as f32 * per_tick), 0.0]);
-                        let at = kept
-                            .iter()
-                            .position(|(key, _)| *key > path)
-                            .unwrap_or(kept.len());
-                        if let Some(entity) = self.state.entities.get_mut(&id) {
-                            entity.values.insert(SmallPath::from_slice(&path), bits.clone());
-                        }
-                        kept.insert(at, (path, bits));
-                        self.stats.angles_injected += 1;
-                        self.substituted = true;
-                    }
+                    kept.insert(at, (path.clone(), bits));
+                    self.stats.angles_injected += 1;
+                    self.substituted = true;
                 }
             }
 
@@ -8149,6 +8103,24 @@ impl<'a> EntityEditor<'a> {
             return Ok(0);
         }
 
+        // Re-encode the paths exactly like normal entries and retain the same
+        // field-by-field verification, including when the source used other opcodes.
+        for (index, start, class) in deferred {
+            let source = &data[start / 8..];
+            let mut input = Bitreader::new(source);
+            input.skip((start % 8) as u32);
+            let serializer = &self.state.classes[class as usize].serializer;
+            let fields = &mut entries[index].fields;
+            paths_into(&mut input, self.state.huf, &mut self.paths_buf)?;
+            fields.reserve(self.paths_buf.len());
+            for fp in &self.paths_buf {
+                let field = find_field(fp, serializer)?;
+                let begin = input.bit_pos();
+                input.skip_value(&get_decoder_from_field(field)?, self.state.qf)?;
+                fields.push((fp.path[..=fp.last].to_vec(), slice_bits(source, begin, input.bit_pos())));
+            }
+        }
+
         let mut writer = BitWriter::new();
         let mut lengths = BitWriter::new();
         let mut previous = -1;
@@ -8384,29 +8356,7 @@ pub fn pose_samples(
         }
         match bare {
             TOPOLOGY => {
-                let decoded = write
-                    .value
-                    .strip_prefix("Bytes(")
-                    .and_then(|value| value.strip_suffix(')'))
-                    .filter(|hex| hex.len() % 2 == 0)
-                    .and_then(|hex| {
-                        (0..hex.len())
-                            .step_by(2)
-                            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .or_else(|| {
-                        write
-                            .value
-                            .strip_prefix("Binary([")
-                            .and_then(|value| value.strip_suffix("])"))
-                            .and_then(|values| {
-                                values
-                                    .split(',')
-                                    .map(|value| value.trim().parse::<u8>().ok())
-                                    .collect::<Option<Vec<_>>>()
-                            })
-                    });
+                let decoded = binary_block(&write.bits);
                 if let (Some(&slot_index), Some(decoded)) =
                     (write.path.get(write.path.len().saturating_sub(2)), decoded)
                 {
@@ -8765,6 +8715,102 @@ impl BoundaryBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_uses_wire_topology_and_detects_a_restart_on_the_final_tick() {
+        use crate::poserecipe::{append_sample_payload, encode_topology, Task, Topology};
+        let blob = encode_topology(&Topology {
+            count_bits: 1, tasks: vec![Task { type_id: 1, deps: vec![] }],
+        }).unwrap();
+        let topology = FieldWrite {
+            tick: 1, entity: 2, class_id: 0, serial: 1, schema_type: None,
+            name: "Slot.m_topology".into(), path: vec![9, 32, 0, 0],
+            value: format!("Binary({blob:?})"), bits: encode_binary_block(&blob),
+        };
+        let active = FieldWrite {
+            name: "Pawn.m_nSerializePoseRecipeAG2ActiveSlot".into(),
+            path: vec![9, 34], value: "U32(0)".into(), bits: encode_varint(0),
+            ..topology.clone()
+        };
+        let mut writes = vec![topology, active];
+        for (tick, time) in [(1, 300), (2, 10)] {
+            let mut payload = [0u8; 8];
+            append_sample_payload(&mut payload, 32, 17, time).unwrap();
+            for (i, byte) in payload.into_iter().enumerate() {
+                writes.push(FieldWrite {
+                    tick, name: "Pawn.m_SerializePoseRecipeAG2Dynamic".into(),
+                    path: vec![9, 33, i as i32], value: format!("U32({byte})"),
+                    bits: encode_varint(byte.into()), ..writes[0].clone()
+                });
+            }
+        }
+        let (decoded, restarts) = crate::suppress::pose_restarts(&writes);
+        assert_eq!(decoded, 2);
+        assert_eq!(restarts.len(), 1);
+        assert_eq!((restarts[0].0, restarts[0].1.clip, restarts[0].1.was), (2, 17, Some(300)));
+    }
+
+    #[test]
+    fn suppression_rebuilds_deferred_neighbors_after_the_edit_window() {
+        use parser::first_pass::sendtables::ValueField;
+
+        let huf = crate::rounds::shared_huffman_table().as_slice();
+        let builder = BoundaryBuilder {
+            classes: vec![Class {
+                class_id: 0,
+                name: "Test".into(),
+                serializer: Serializer {
+                    name: "Test".into(),
+                    fields: vec![Field::Value(ValueField {
+                        name: "m_iClip1".into(), full_name: "Test.m_iClip1".into(),
+                        decoder: Decoder::UnsignedDecoder, schema_type: None, should_parse: true,
+                        prop_id: 0, vec_depth: None, collect_vec: false, vec_bytes: false,
+                    })],
+                },
+            }],
+            qf: QfMapper { idx: 0, map: Default::default() },
+            huf, stateful: Vec::new(), checkpoints: BTreeMap::new(),
+        };
+        let edit = EntityEdit {
+            targets: BTreeMap::from([(4, Vec::new())]),
+            from_tick: 10, to_tick: 10, ..Default::default()
+        };
+        let mut full = EntityEditor::new(&builder, edit.clone());
+        let mut fast = EntityEditor::for_suppression(&builder, edit);
+        for editor in [&mut full, &mut fast] {
+            editor.seed_entities(&[(2, 0, 0), (4, 0, 0), (9, 0, 0)]);
+        }
+        // The edit at 10 changes the count at 11. Preserve both unaligned
+        // neighbors in that packet, then let the reload cancel the correction.
+        for (tick, count, changed) in [(9, 8, false), (10, 7, true), (11, 6, true), (12, 9, false)] {
+            let mut writer = BitWriter::new();
+            for (gap, value) in [(2, 173), (1, count), (4, 13885)] {
+                writer.write_u_bit_var(gap);
+                writer.write_nbits(0, 2);
+                encode_paths(&mut writer, [&[0]].into_iter(), huf).unwrap();
+                writer.write_varint(value);
+            }
+            let packet = CsvcMsgPacketEntities {
+                updated_entries: Some(3), entity_data: Some(writer.finish().into()),
+                serialized_entities: Some(Default::default()), ..Default::default()
+            }.encode_to_vec();
+            let expected = full.packet_entities_slice_with_packet_end(&packet, tick, true).unwrap();
+            let actual = fast.packet_entities_slice_with_packet_end(&packet, tick, true).unwrap();
+            assert_eq!(actual.is_some(), changed);
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(fast.stats.identity_checks, 2);
+        assert_eq!(fast.stats.identity_failures, 0);
+    }
+
+    #[test]
+    fn spin_yaw_preserves_half_turn_sign_and_wraps_multiple_turns() {
+        assert_eq!(spin_yaw_at(3, 180.0), 180.0);
+        assert_eq!(spin_yaw_at(3, -180.0), -180.0);
+        assert_eq!(spin_yaw_at(9, 120.0), 0.0);
+        assert_eq!(spin_yaw_at(1, 181.0), -179.0);
+        assert_eq!(spin_yaw_at(1, -181.0), 179.0);
+    }
 
     #[test]
     fn scheduled_bools_roundtrip_exactly_one_bit_through_actual_decoder() {
