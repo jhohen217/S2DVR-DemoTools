@@ -39,9 +39,18 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Temporarily remove one edit and replay its successors.
+    Disable { demo: PathBuf, #[arg(long)] edit: usize, #[arg(short, long)] output: PathBuf },
+    /// Restore an inactive edit in its original position.
+    Enable { demo: PathBuf, #[arg(long)] edit: usize, #[arg(short, long)] output: PathBuf },
+    /// Restore the most recently disabled edit.
+    Redo { demo: PathBuf, #[arg(short, long)] output: PathBuf },
     /// Restore the last creative edit, or the whole reversible chain, to a new file.
     Undo {
         demo: PathBuf,
+        /// Selective undo keeps a redoable entry. ID comes from history.
+        #[arg(long, conflicts_with = "all")]
+        edit: Option<usize>,
         #[arg(long)]
         all: bool,
         #[arg(short, long)]
@@ -3100,7 +3109,7 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
             let data = map_demo(demo)?;
             let header = crate::upgrader::wire::first_file_header_payload(&data)?;
             let summary = crate::history::read(&header)?.map(|h| h.summary()).unwrap_or_else(||
-                serde_json::json!({"edits":[],"undo_steps":0,"edited":false,"synthetic_gameplay":false}));
+                serde_json::json!({"edits":[],"undo_steps":0,"stack_depth":0,"redo_id":null,"edited":false,"synthetic_gameplay":false}));
             println!("{}", serde_json::to_string_pretty(&summary)?);
             Ok(())
         }
@@ -3108,7 +3117,17 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
             let data = map_demo(demo)?;
             edit_new_demo(Some(output), || crate::undo::finalize(&data))
         }
-        Command::Undo { demo, all, output } => {
+        Command::Undo { demo, edit:Some(edit), output, .. } | Command::Disable { demo, edit, output }
+        | Command::Enable { demo, edit, output } => {
+            let data = map_demo(demo)?;
+            let enabled = matches!(cli.command, Command::Enable {..});
+            edit_new_demo(Some(output), || crate::stack::toggle(&data, Some(*edit), enabled))
+        }
+        Command::Redo { demo, output } => {
+            let data = map_demo(demo)?;
+            edit_new_demo(Some(output), || crate::stack::toggle(&data, None, true))
+        }
+        Command::Undo { demo, all, output, edit:None } => {
             let data = map_demo(demo)?;
             edit_new_demo(Some(output), || crate::undo::undo(&data, *all))
         }

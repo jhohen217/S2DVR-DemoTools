@@ -8814,3 +8814,4 @@ mod lights {
     include!("light_extension.rs");
 }
 pub use lights::{light_inject, light_snapshot};
+pub(crate) use lights::replay_light;

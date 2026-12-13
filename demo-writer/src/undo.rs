@@ -217,6 +217,9 @@ pub fn finalize(data: &[u8]) -> Result<(Vec<u8>, serde_json::Value)> {
     let mut clean = Vec::new();
     let mut removed = 0;
     wire::for_each_pb_field(payload, |field| {
+        if crate::stack::is_recipe(field) {
+            return Ok(());
+        }
         if field.number == TAG
             && matches!(field.value, wire::PbValue::Bytes(v) if v.starts_with(MAGIC))
         {
@@ -244,7 +247,7 @@ pub fn finalize(data: &[u8]) -> Result<(Vec<u8>, serde_json::Value)> {
 
 // Reconstruct using two borrowed ranges instead of copying a whole match
 // just to remove the outer FileInfo envelope.
-fn restore(data: &[u8], expected: &str) -> Result<Vec<u8>> {
+pub(crate) fn restore(data: &[u8], expected: &str) -> Result<Vec<u8>> {
     let at = info_offset(data)?;
     let mut tail = data.get(at..).context("bad FileInfo offset")?;
     let (cmd, _, payload) = next(&mut tail)?;
@@ -309,9 +312,13 @@ fn restore(data: &[u8], expected: &str) -> Result<Vec<u8>> {
 pub fn undo(data: &[u8], all: bool) -> Result<(Vec<u8>, serde_json::Value)> {
     let log = history::read(&first_file_header_payload(data)?)?.context("no recorded edits")?;
     let count = if all {
-        log.undo_steps()
+        log.stack_len()
     } else {
-        log.undo_steps().min(1)
+        log.stack()
+            .iter()
+            .rev()
+            .position(|e| e.disabled_at.is_none())
+            .map_or(0, |i| i + 1)
     };
     ensure!(
         count > 0,
@@ -322,11 +329,13 @@ pub fn undo(data: &[u8], all: bool) -> Result<(Vec<u8>, serde_json::Value)> {
     let mut undone = Vec::with_capacity(count);
     for step in log.edits.iter().rev().take(count) {
         current = Cow::Owned(restore(&current, &step.input_sha256)?);
-        undone.push(&step.operation);
+        if step.disabled_at.is_none() {
+            undone.push(&step.operation);
+        }
     }
     let sha = &log.edits[log.edits.len() - count].input_sha256;
     Ok((
         current.into_owned(),
-        serde_json::json!({"undone":undone,"sha256":sha,"remaining":log.undo_steps()-count}),
+        serde_json::json!({"undone":undone,"sha256":sha,"remaining":log.undo_steps()-undone.len()}),
     ))
 }

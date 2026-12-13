@@ -1,4 +1,4 @@
-//! Append-only edit records. Unknown application fields are never re-encoded.
+//! Processing history and the editable suffix. Unknown application fields are never re-encoded.
 use crate::upgrader::wire::*;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,10 @@ pub struct Edit {
     pub details: Value,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reversible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_at: Option<usize>,
 }
 
 fn creative(operation: &str) -> bool {
@@ -33,7 +37,23 @@ fn creative(operation: &str) -> bool {
 }
 
 impl History {
+    pub fn stack(&self) -> &[Edit] {
+        &self.edits[self.edits.len() - self.stack_len()..]
+    }
     pub fn undo_steps(&self) -> usize {
+        self.stack()
+            .iter()
+            .filter(|e| e.disabled_at.is_none())
+            .count()
+    }
+    pub fn redo_id(&self) -> Option<usize> {
+        self.stack()
+            .iter()
+            .filter(|e| e.disabled_at.is_some())
+            .max_by_key(|e| e.disabled_at)?
+            .id
+    }
+    pub fn stack_len(&self) -> usize {
         self.edits
             .iter()
             .rev()
@@ -41,16 +61,20 @@ impl History {
             .count()
     }
     pub fn edited(&self) -> bool {
-        self.edits.iter().any(|e| creative(&e.operation))
+        self.edits
+            .iter()
+            .any(|e| e.disabled_at.is_none() && creative(&e.operation))
     }
     pub fn synthetic(&self) -> bool {
         self.edits.iter().any(|e| {
-            creative(&e.operation) && !matches!(e.operation.as_str(), "map_swap" | "light_inject")
+            e.disabled_at.is_none()
+                && creative(&e.operation)
+                && !matches!(e.operation.as_str(), "map_swap" | "light_inject")
         })
     }
     pub fn summary(&self) -> Value {
         json!({"source_sha256":self.source_sha256, "original_map":self.original_map, "edits":self.edits,
-            "undo_steps": self.undo_steps(), "edited":self.edited(), "synthetic_gameplay":self.synthetic()})
+            "undo_steps": self.undo_steps(), "stack_depth":self.stack_len(), "redo_id":self.redo_id(), "edited":self.edited(), "synthetic_gameplay":self.synthetic()})
     }
 }
 
@@ -62,12 +86,26 @@ pub fn read(header: &[u8]) -> Result<Option<History>> {
     let bytes = raw
         .strip_prefix(MAGIC)
         .context("unrecognized edit history")?;
-    let history: History = serde_json::from_slice(bytes).context("invalid edit history")?;
+    let mut history: History = serde_json::from_slice(bytes).context("invalid edit history")?;
     ensure!(
         history.source_sha256.len() == 64
             && history.source_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid source digest"
     );
+    // Processing steps have no user-facing ID. Number v1.8 stacks on read
+    // without rewriting their bytes, which are covered by the undo checksums.
+    let mut id = 0;
+    for edit in &mut history.edits {
+        if creative(&edit.operation) {
+            id += 1;
+            ensure!(*edit.id.get_or_insert(id) == id, "invalid edit ID");
+        } else {
+            ensure!(
+                edit.id.is_none() && edit.disabled_at.is_none(),
+                "invalid processing record"
+            );
+        }
+    }
     Ok(Some(history))
 }
 
@@ -82,6 +120,17 @@ pub(crate) fn append_hashed(
     details: Value,
     sha: &str,
 ) -> Result<Vec<u8>> {
+    append_state(source, header, operation, details, sha, None)
+}
+
+fn append_state(
+    source: &[u8],
+    header: &[u8],
+    operation: &str,
+    details: Value,
+    sha: &str,
+    disabled_at: Option<usize>,
+) -> Result<Vec<u8>> {
     let prior = read(header)?;
     let replace = prior.is_some();
     let mut history = match prior {
@@ -94,11 +143,13 @@ pub(crate) fn append_hashed(
     };
     let reversible = creative(operation);
     ensure!(
-        !reversible || history.undo_steps() < crate::undo::MAX_STEPS,
+        !reversible || history.stack_len() < crate::undo::MAX_STEPS,
         "too many undo steps"
     );
     history.edits.push(Edit {
         reversible,
+        id: reversible.then(|| history.edits.iter().filter(|e| e.id.is_some()).count() + 1),
+        disabled_at,
         operation: operation.into(),
         version: include_str!("../../VERSION").trim().into(),
         input_sha256: sha.to_owned(),
@@ -124,11 +175,16 @@ pub(crate) fn append_hashed(
 
 // Replace the one header and rebase both trailer offsets. No re-encoding of
 // entity data, and no second copy of a full match when capacity permits.
-pub fn record(
+pub fn record(source: &[u8], output: Vec<u8>, operation: &str, details: Value) -> Result<Vec<u8>> {
+    record_state(source, output, operation, details, None)
+}
+
+pub(crate) fn record_state(
     source: &[u8],
     mut output: Vec<u8>,
     operation: &str,
     details: Value,
+    disabled_at: Option<usize>,
 ) -> Result<Vec<u8>> {
     let prior = first_file_header_payload(source)?;
     let old = first_file_header_payload(&output)?;
@@ -136,7 +192,14 @@ pub fn record(
         pb_opt_bytes(&prior, TAG)? == pb_opt_bytes(&old, TAG)?,
         "writer lost existing edit history"
     );
-    let new = append(source, &old, operation, details)?;
+    let new = append_state(
+        source,
+        &old,
+        operation,
+        details,
+        &sha256_upper(source),
+        disabled_at,
+    )?;
     let frames = demo_frames(&output)?;
     let mut headers = frames.iter().filter(|f| f.kind() == 1);
     let header = headers.next().context("missing file header")?;

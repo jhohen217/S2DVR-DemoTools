@@ -92,6 +92,12 @@ def main():
                     raise RuntimeError(f"Incorrect undo after {operation}")
             return meta
 
+        def rejected(*args):
+            result = subprocess.run([writer, *args, "-o", "invalid.dem"], cwd=folder, capture_output=True)
+            if not result.returncode or (folder / "invalid.dem").exists():
+                raise RuntimeError(f"Invalid toggle published a file: {args}")
+            return result.stderr
+
         def shared_frames(name):
             # Finalizing removes just the recovery fields from the trailer.
             shared = "shared-" + name
@@ -254,6 +260,17 @@ def main():
                                       "--entity", str(pawn), "--tick", str(choice["ready"] + 1))[0]
                 if report["weapon_entity"] != weapon or report["end"] > until:
                     raise RuntimeError("Inspection did not respect the switch interval")
+                error = rejected("disable", "switch-inspect.dem", "--edit", "1")
+                if b"conflict at edit #2" not in error:
+                    raise RuntimeError("Missing dependent inspection conflict")
+                read_json(writer, "disable", "switch-inspect.dem", "--edit", "2", "-o", "idle.dem")
+                off = read_json(writer, "undo", "idle.dem", "--edit", "1", "-o", "inactive.dem")["history"]
+                if off["edited"] or off["synthetic_gameplay"] or off["undo_steps"] or off["redo_id"] != 1:
+                    raise RuntimeError("Disabled edits changed gameplay classification or redo order")
+                read_json(parser_exe, "redo", "inactive.dem", "-o", "redo-switch.dem")
+                read_json(writer, "redo", "redo-switch.dem", "-o", "redo-inspect.dem")
+                if digest(folder / "redo-inspect.dem") != digest(folder / "switch-inspect.dem"):
+                    raise RuntimeError("Redo changed the switch or inspection")
             for invalid in (choice["earliest_return"] - 1, choice["latest_return"] + 1):
                 result = subprocess.run([writer, *request, "--until", str(invalid), "-o", "invalid.dem"],
                                         cwd=folder, capture_output=True)
@@ -292,6 +309,20 @@ def main():
             if (result["undone"] != expected or history["undo_steps"] != len(expected)
                     or digest(folder / "clean.dem") != digest(folder / "combined.dem")):
                 raise RuntimeError("Undo all did not restore the clean clip")
+            if args.light:
+                disabled = read_json(writer, "undo", "chain.dem", "--edit", "1", "-o", "unlit.dem")["history"]
+                if (disabled["stack_depth"] != 2 or disabled["undo_steps"] != 1 or disabled["redo_id"] != 1
+                        or disabled["edits"][-1]["id"] != 2 or disabled["edits"][-1]["details"]["to"] != target):
+                    raise RuntimeError("Removing a light lost the later map swap")
+                rejected("disable", "unlit.dem", "--edit", "1")
+                rejected("enable", "unlit.dem", "--edit", "9999")
+                read_json(parser_exe, "enable", "unlit.dem", "--edit", "1", "-o", "relit.dem")
+                if digest(folder / "relit.dem") != digest(folder / "chain.dem"):
+                    raise RuntimeError("Re-enabled light or replayed swap differs")
+                shared_frames("unlit.dem")
+                rejected("enable", "shared-unlit.dem", "--edit", "1")
+                if b"S2RE\x01" in (folder / "shared-unlit.dem").read_bytes():
+                    raise RuntimeError("Finalized copy still contains an edit recipe")
             shared_frames("chain.dem")
             bad = bytearray((folder / "chain.dem").read_bytes())
             bad[-1] ^= 1

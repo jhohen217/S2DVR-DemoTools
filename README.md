@@ -53,7 +53,32 @@ Each operation adds its version, input SHA-256 and a summary. Ticks refer to tha
 
 The demo header stores this history in length-delimited field 51005 as `S2EH`, byte `01` and UTF-8 JSON. Writers reject unreadable history or history over 512 KiB. These records describe operations. Undo data is stored separately. Read-only commands and pass-through copies add no operations.
 
-### Undo creative edits
+### Selective undo and redo
+
+Starting in v1.9.0, `history` gives each creative edit a one-based `id` within the file's history. Processing records do not use IDs. IDs stay in order while toggling. `stack_depth` counts all entries after the most recent permanent boundary, `undo_steps` counts the active ones, and `redo_id` is the most recently disabled entry in that range. A non-null `disabled_at` is the order in which the edit was disabled.
+
+For example, if edit 1 is a light followed by a switch and an inspection, turn off the light and keep the later actions.
+
+```powershell
+s2dvr-writer history edited.dem
+s2dvr-writer undo edited.dem --edit 1 -o unlit.dem
+s2dvr-writer redo unlit.dem -o relit.dem
+```
+
+Use the explicit controls to toggle an edit regardless of redo order.
+
+```powershell
+s2dvr-writer disable edited.dem --edit 1 -o off.dem
+s2dvr-writer enable off.dem --edit 1 -o on.dem
+```
+
+Selective undo is equivalent to disabling the selected entry. It retains the information needed to enable it later. The original v1.8.0 `undo` and `undo --all` commands still restore exact earlier file bytes. A restored file cannot include a redo record for a future change. Use selective undo if you intend to redo.
+
+The writer verifies each reverse patch back to the selected step and rebuilds subsequent edits in their original order. It can recover recipes from v1.8.0 undo data. Light settings come from the recorded checkpoint. A donor file is unnecessary. Map swaps, switches and inspections are re-evaluated. A changed inspection target or incompatible timing stops replay. If an inspection depends on a switch, disable the inspection first and restore the switch first. The error names the conflicting edit. No file is published on failure.
+
+Low-level entity edits and suppressions reuse changed frames only when the underlying frames still match. Overlaps, unsupported frame insertions or removals, and large frame changes may prevent a toggle. The limit is 16 MiB of replacement frames per edit and 64 MiB across the replayed range. Disabled light and packet recipes are compressed in FileInfo field 51007. Finalization removes those recipes and the reverse patches. Only enabled operations affect the edited and synthetic gameplay flags. Replaying with a newer writer can change metadata and encoding.
+
+### Restore the previous file or finalize a copy
 
 As of v1.8.0, the edited `.dem` contains everything needed to undo new creative edits. Keep the working copy if you need to make changes later. The writer also accepts these commands through `s2dvr-parser`.
 
@@ -64,7 +89,7 @@ s2dvr-writer undo edited.dem --all -o clean.dem
 s2dvr-writer finalize edited.dem -o share.dem
 ```
 
-- `history` reports the recorded operations and `undo_steps`. A zero count means the file has no current reversible chain. Undo reads the demo alone. A DuckDB or S2R entry carries only the history summary.
+- `history` reports the recorded operations and `undo_steps`. A zero count means no active step is left to undo. Check `redo_id` for inactive entries. Undo reads the demo alone. A DuckDB or S2R entry carries only the history summary.
 - `undo` removes the most recent edit. Repeat it on the result to go farther back. `--all` reverses the consecutive creative edits in newest-first order. Each step checks the edited file and verifies the restored SHA-256 against the recorded input before publishing a new file. Existing paths are refused.
 - Map swaps, injected lights, inspection windows, switches, suppression and recorded entity edits are reversible. Trim, upgrade, map compatibility selection, repairs and finalization are boundaries. Finish these processing steps before creative work. For example, after trimming, upgrading and adding a light, undo returns the upgraded trim. Earlier edits recorded by v1.7.0 have no recovery data.
 - **Sharing a reversible file also shares the bytes that were replaced or suppressed.** Use `finalize` for a copy without DemoTools recovery patches. It keeps the visible history, map identity, edit labels and gameplay classification. This is not an anonymizer. Keep the working file separately.

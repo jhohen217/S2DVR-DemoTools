@@ -119,10 +119,10 @@ fn add_light_baseline(tables: &mut CDemoStringTables, class: u32, bytes: &[u8]) 
         .find(|t| t.table_name() == "instancebaseline")
         .context("missing instancebaseline")?;
     let key = class.to_string();
-    ensure!(
-        !table.items.iter().any(|i| i.str() == key),
-        "target already has light baseline; prototype requires unused class"
-    );
+    if let Some(existing) = table.items.iter().find(|i| i.str() == key) {
+        ensure!(existing.data() == bytes, "conflicting light class baseline");
+        return Ok(());
+    }
     table
         .items
         .push(csgoproto::c_demo_string_tables::ItemsT { str: Some(key), data: Some(bytes.to_vec().into()) });
@@ -198,8 +198,7 @@ pub fn light_inject(
     snap: &serde_json::Value,
     new_id: i32,
 ) -> Result<(Vec<u8>, serde_json::Value)> {
-    let (mut light, baseline) = parse_snapshot(snap)?;
-    ensure!((0..32768).contains(&new_id), "invalid reserved light index");
+    parse_snapshot(snap)?;
     let donor_hash = sha256_upper(donor).to_ascii_lowercase();
     ensure!(
         snap["donor_sha256"].as_str() == Some(donor_hash.as_str()),
@@ -212,6 +211,12 @@ pub fn light_inject(
         let b = donor_idx.frames.iter().find(|f| f.cmd == cmd).context("missing donor schema")?;
         ensure!(payload(demo, a)? == payload(donor, b)?, "donor and target schemas differ");
     }
+    replay_light(demo, &idx, snap, new_id)
+}
+
+pub(crate) fn replay_light(demo:&[u8], idx:&index::DemoIndex, snap:&serde_json::Value, new_id:i32) -> Result<(Vec<u8>,serde_json::Value)> {
+    let (mut light, baseline) = parse_snapshot(snap)?;
+    ensure!((0..32768).contains(&new_id), "invalid reserved light index");
     let first_full = *idx.full_packets.first().context("target has no full checkpoint")?;
     let (builder, first) = checkpoint_tables(demo, &idx, first_full)?;
     let class = light.class;

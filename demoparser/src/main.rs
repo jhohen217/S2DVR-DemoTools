@@ -38,7 +38,7 @@ async fn main() -> Result<()> {
     // `trim` and its output path as ordinary parser inputs.
     if args
         .get(1)
-        .is_some_and(|command| matches!(command.as_str(), "history" | "undo" | "finalize" | "trim" | "suppress" | "weapon-inspect" | "weapon-switch"))
+        .is_some_and(|command| matches!(command.as_str(), "history" | "undo" | "finalize" | "disable" | "enable" | "redo" | "trim" | "suppress" | "weapon-inspect" | "weapon-switch"))
     {
         return demo_writer::run_from(std::env::args_os().collect());
     }

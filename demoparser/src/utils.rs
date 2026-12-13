@@ -288,7 +288,8 @@ pub fn print_usage(program_name: &str) {
         "                       Delete verified raw source .dem files after registration; archives and published round clips are kept."
     );
     eprintln!("  weapon-switch <demo> --entity <pawn> --tick <tick> --list");
-    eprintln!("  history <demo> | undo <demo> [--all] -o <new.dem> | finalize <demo> -o <new.dem>");
+    eprintln!("  history <demo> | undo <demo> [--all | --edit N] -o <new.dem> | finalize <demo> -o <new.dem>");
+    eprintln!("  disable|enable <demo> --edit N -o <new.dem> | redo <demo> -o <new.dem>");
     eprintln!("  weapon-inspect <demo> --entity <pawn> --list");
     eprintln!("                       List idle windows or use --tick <n> -o <copy.dem> to add an inspect.");
     eprintln!("  trim <demo> --round <n> --output <clip.dem>");

@@ -884,7 +884,9 @@ fn metadata(path: &Path) -> Result<()> {
 	println!(
 		"{}",
 		serde_json::json!({
-			"undo_steps":history.as_ref().map_or(0, |h|h.undo_steps()),
+			"stack_depth":history.as_ref().map_or(0, |h|h.stack_len()),
+            "redo_id":history.as_ref().and_then(|h|h.redo_id()),
+            "undo_steps":history.as_ref().map_or(0, |h|h.undo_steps()),
 			"source_sha256":history.as_ref().map(|h|&h.source_sha256),
 			"original_map":history.as_ref().map(|h|&h.original_map),
 			"edits":history.as_ref().map(|h|h.edits.as_slice()).unwrap_or_default(),

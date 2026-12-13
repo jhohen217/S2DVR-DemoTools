@@ -5,6 +5,7 @@ mod boundary;
 mod cli;
 mod frame;
 pub mod history;
+mod stack;
 pub mod undo;
 mod index;
 pub mod maps;
@@ -2707,7 +2708,13 @@ pub fn light_inject(
     donor: &[u8],
     snapshot: &serde_json::Value,
 ) -> anyhow::Result<(Vec<u8>, serde_json::Value)> {
-    let (output, mut report) = boundary::light_inject(demo, donor, snapshot, 2047)?;
+    // Reserve disabled IDs too, so restoring a light cannot collide with a later one.
+    let history = history::read(&upgrader::wire::first_file_header_payload(demo)?)?;
+    let max_id = history.iter().flat_map(|h| &h.edits)
+        .filter(|edit| edit.operation == "light_inject")
+        .filter_map(|edit| edit.details["new_entity"].as_i64()).max().unwrap_or(2046);
+    let next = i32::try_from(max_id)?.checked_add(1).context("invalid light ID")?;
+    let (output, mut report) = boundary::light_inject(demo, donor, snapshot, next)?;
     let output = history::record(
         demo,
         output,
