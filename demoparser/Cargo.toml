@@ -12,17 +12,6 @@ path = "src/main.rs"
 default = []
 fixture-tests = []
 
-[workspace]
-resolver = "2"
-members = [
-    "interface",
-    "KillCollectionWriter",
-    "KillCollectionWriter/KillCollectionMaster",
-    "config",
-    "CollectionBrowser",
-    "demofetch",
-]
-
 [dependencies]
 # CLI and async
 clap = { version = "4.0", features = ["derive"] }
@@ -75,19 +64,3 @@ kill_collection_master = { path = "KillCollectionWriter/KillCollectionMaster" }
 parser = { path = "../src/parser" }
 demo-writer = { path = "../demo-writer" }
 demofetch = { path = "demofetch" }
-
-[workspace.dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-csv = "1.1"
-chrono = "0.4"
-rayon = "1.8"
-tokio = { version = "1.0", features = ["full"] }
-indicatif = "0.17"
-flate2 = "1.0"
-zstd = "0.13"
-tempfile = "3"
-
-[profile.release]
-lto = "fat"
-codegen-units = 1

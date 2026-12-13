@@ -10,7 +10,7 @@ This fork uses [ChetdeJong's CS2 Demo Upgrade](https://github.com/ChetdeJong/cs2
 
 ## Quick start
 
-Build with stable Rust and Cargo. The Windows executable goes into target/release. Use separate output paths to preserve source recordings.
+Build with stable Rust and Cargo. The Windows executable goes into ../target/release. Use separate output paths to preserve source recordings.
 
 ~~~powershell
 cargo build --release --locked -p cs2-demo-upgrade
@@ -42,7 +42,7 @@ See [release timings and replay validation](PERFORMANCE.md) for the full match, 
 ## Regression checks
 
 ~~~powershell
-cargo test --workspace --locked
+cargo test --locked -p cs2-demo-upgrade -p cs2-demo-upgrade-core -p extract-ref -p cs2-demo-upgrade-wasm
 cargo test --manifest-path ../demo-writer/Cargo.toml --lib --locked
 $env:CS2_LEGACY_DEMO = (Resolve-Path match.dem).Path
 $env:CS2_LEGACY_ROUND = "12"

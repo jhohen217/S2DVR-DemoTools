@@ -6,35 +6,32 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Stage = [IO.Path]::GetFullPath($Stage)
-if ($env:CARGO_TARGET_DIR) {
-    throw 'Clear CARGO_TARGET_DIR so each workspace builds in its own target directory.'
+function Invoke-ToolCargo([string[]]$Arguments) {
+    & cargo @Arguments
+    if ($LASTEXITCODE) { throw "cargo $Arguments failed" }
 }
-function Invoke-ToolCargo([string]$Project, [string[]]$Arguments) {
-    Push-Location -LiteralPath (Join-Path $PSScriptRoot $Project)
-    try {
-        & cargo @Arguments
-        if ($LASTEXITCODE) { throw "cargo $Arguments failed in $Project" }
-    } finally { Pop-Location }
-}
-$projects = [ordered]@{
-    'demoparser' = @('s2dvr-parser')
-    'cs2-demo-upgrade' = @('s2dvr-upgrade')
-    'demo-writer' = @('s2dvr-writer')
-}
-$files = @()
-foreach ($project in $projects.Keys) {
-    $arguments = @('build','--locked','--release')
-    foreach ($tool in $projects[$project]) {
-        $arguments += @('--bin',$tool)
-        $files += Join-Path $PSScriptRoot "$project\target\release\$tool.exe"
+
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $metadata = Invoke-ToolCargo @('metadata','--locked','--no-deps','--format-version','1') | ConvertFrom-Json
+    $tools = @('s2dvr-parser', 's2dvr-writer', 's2dvr-upgrade')
+    $buildArgs = @('build','--locked','--release')
+    $files = foreach ($tool in $tools) {
+        $buildArgs += @('--bin', $tool)
+        Join-Path $metadata.target_directory "release\$tool.exe"
     }
-    Invoke-ToolCargo $project $arguments
-}
-if ($Test) {
-    Invoke-ToolCargo 'demo-writer' @('test','--locked','--lib')
-    Invoke-ToolCargo 'cs2-demo-upgrade' @('test','--locked','--workspace')
-    Invoke-ToolCargo 'demoparser' @('test','--release','--locked','--lib','-p','demofetch')
-    Invoke-ToolCargo 'demoparser' @('test','--release','--locked','--lib','-p','demoparser','-p','interface','-p','kill_collection_master')
+    Invoke-ToolCargo $buildArgs
+    if ($Test) {
+        Invoke-ToolCargo @('test','--locked','--lib','-p','demo-writer','--features','research')
+        Invoke-ToolCargo @('test','--locked','-p','cs2-demo-upgrade','-p','cs2-demo-upgrade-core','-p','extract-ref','-p','cs2-demo-upgrade-wasm')
+        # Keep the same host build dependencies as the shipped tools. Otherwise
+        # Cargo builds the bundled DuckDB C++ sources a second time.
+        Invoke-ToolCargo @('test','--release','--locked','--lib',
+            '-p','config','-p','demofetch','-p','demoparser','-p','interface',
+            '-p','kill_collection_master','-p','cs2-demo-upgrade','-p','cs2-demo-upgrade-core')
+    }
+} finally {
+    Pop-Location
 }
 New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 foreach ($file in $files) {

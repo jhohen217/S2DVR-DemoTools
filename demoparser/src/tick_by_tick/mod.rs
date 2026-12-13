@@ -18,6 +18,5 @@ pub mod weapon_materials;
 pub mod s2r_output;
 pub mod team_parser;
 pub mod velocity_processing;
-// pub mod weapon_fire_detector; // DISABLED - moved to weapon_fire_detector_old.rs
 pub mod weapon_inspect;
 pub mod weapon_mapper;

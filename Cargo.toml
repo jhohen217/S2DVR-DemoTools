@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = [
+    "src/csgoproto", "src/parser", "demo-writer", "cs2-demo-upgrade/crates/*",
+    "demoparser", "demoparser/interface", "demoparser/config", "demoparser/demofetch",
+    "demoparser/KillCollectionWriter", "demoparser/KillCollectionWriter/KillCollectionMaster",
+    "demoparser/CollectionBrowser",
+]
+default-members = ["demoparser", "demo-writer", "cs2-demo-upgrade/crates/cli"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.metadata.bundle]
+package = "cs2-demo-upgrade"
+
+[workspace.dependencies]
+cs2-demo-upgrade-core = { path = "cs2-demo-upgrade/crates/core", default-features = false }
+anyhow = "1.0"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+libm = "0.2"
+memmap2 = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+snap = "1.1"
+
+csv = "1.1"
+chrono = "0.4"
+rayon = "1.8"
+tokio = { version = "1.0", features = ["full"] }
+indicatif = "0.17"
+flate2 = "1.0"
+zstd = "0.13"
+tempfile = "3"
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+option_option = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# Parser workers catch panics so one bad recording need not abort a batch.
+[profile.release.package.demoparser]
+strip = true
+
+[profile.release.package.demo-writer]
+strip = true
+
+[profile.release.package.cs2-demo-upgrade]
+strip = true
+
+[profile.dev.package.parser]
+overflow-checks = false
+
+[profile.wasm-release]
+inherits = "release"
+panic = "abort"
+strip = false

@@ -77,21 +77,25 @@ pub use boundary::HudWeaponStateSeed;
 pub use boundary::PawnMeshGroupRemap;
 pub use boundary::RestorePoseSeed;
 pub use boundary::WeaponTimingSeed;
+#[cfg(feature = "research")]
 pub use boundary::{
     borrow_generated_body_native_zero_exit, qualify_native_body_zero_restore, NativeBodyZeroRestore,
 };
 pub use boundary::{borrow_generated_body_state, BorrowedBodyMapping, BorrowedBodyTick};
+#[cfg(feature = "research")]
 pub use boundary::{
     borrow_systemic_generated_body_state, qualify_systemic_native_body_zero_restore,
     validate_systemic_body_mapping, SystemicBodyGroup, SystemicBodyMapping,
     SystemicNativeZeroRestore,
 };
+#[cfg(feature = "research")]
 pub use boundary::{
     borrow_systemic_generated_body_state_v4, qualify_systemic_body_v4_native_boundaries,
     validate_systemic_body_v4_contract, validate_systemic_body_v4_sources, SystemicBodyV4Actor,
     SystemicBodyV4Contract, SystemicBodyV4Group, SystemicBodyV4Island, SystemicBodyV4NativeProof,
     SystemicBodyV4OwnerInterval, SystemicBodyV4Seam,
 };
+#[cfg(feature = "research")]
 pub use boundary::{
     borrow_systemic_generated_body_state_v5, qualify_systemic_body_v5_native_boundaries,
     validate_systemic_body_v5_contract, validate_systemic_body_v5_sources, SystemicBodyV5Actor,
@@ -146,6 +150,7 @@ pub fn inspect_restore_typed_resource_field_writes(
 pub use boundary::{ScheduledFieldWrite, ScheduledScalar, SmallPath};
 pub use boundary::{inspect_scheduled_quantized_encodings, QuantizedScalarEncodingAudit, ScheduledQuantizedEncodingAudit};
 pub use boundary::{inspect_scheduled_scalar_encodings, ScheduledScalarEncodingAudit};
+#[cfg(feature = "research")]
 pub use boundary::write_packet_inventory_economy_jsonl;
 
 /// Decode selected resident entity fields at exact tick/class/serial boundaries without editing

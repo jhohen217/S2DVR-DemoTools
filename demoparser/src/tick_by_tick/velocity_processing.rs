@@ -7,7 +7,7 @@ use ahash::AHashMap;
 use parser::second_pass::variants::{PropColumn, VarVec};
 
 use super::cache::CommonPropertyIds;
-use super::data_extraction::get_f32_value;
+use super::data_extraction::Column;
 
 /// Round a floating point number to 2 decimal places
 pub fn round_to_2_decimals(value: f32) -> f32 {
@@ -17,190 +17,96 @@ pub fn round_to_2_decimals(value: f32) -> f32 {
 /// Velocity data extractor with smart fallback mechanisms
 pub struct VelocityExtractor;
 
-fn steamid_at(
-    df: &AHashMap<u32, PropColumn>,
-    prop_ids: &CommonPropertyIds,
-    index: usize,
-) -> Option<u64> {
-    match df.get(&prop_ids.steamid_id)?.data.as_ref()? {
-        VarVec::U64(values) => values.get(index).copied().flatten(),
-        _ => None,
-    }
-}
-
-fn belongs_to_player(
-    df: &AHashMap<u32, PropColumn>,
-    prop_ids: &CommonPropertyIds,
-    index: usize,
-    target_steamid: Option<u64>,
-) -> bool {
-    target_steamid.is_some() && steamid_at(df, prop_ids, index) == target_steamid
-}
-
 impl VelocityExtractor {
-    /// Extract velocity data with intelligent fallback logic
-    ///
-    /// This method attempts to find the most appropriate velocity data for a given index,
-    /// using the provided offset and falling back to searching nearby indices if needed.
-    ///
-    /// # Arguments
-    /// * `df` - The dataframe containing property columns
-    /// * `prop_ids` - Common property IDs for velocity fields
-    /// * `index` - The primary index to extract from
-    /// * `velocity_offset` - The detected velocity offset
-    /// * `debug` - Enable debug output
-    ///
-    /// # Returns
-    /// * Tuple of (velocity, velocity_x, velocity_y, velocity_z) all rounded to 2 decimals
     pub fn extract_velocity_data(
         df: &AHashMap<u32, PropColumn>,
-        prop_ids: &CommonPropertyIds,
+        ids: &CommonPropertyIds,
         index: usize,
-        velocity_offset: usize,
+        offset: usize,
         debug: bool,
     ) -> (f32, f32, f32, f32) {
-        let velocity_data_len = df.get(&prop_ids.velocity_id).map(|v| v.len()).unwrap_or(0);
+        VelocityColumns::new(df, ids).at(index, offset, debug)
+    }
+}
 
-        // First try the detected offset, but only when the dataframe row still
-        // belongs to the player being processed. A cached offset is shared across
-        // an interleaved multi-player dataframe, so it can land on another player.
-        let target_steamid = steamid_at(df, prop_ids, index);
-        let offset_index = if index + velocity_offset < velocity_data_len {
-            index + velocity_offset
-        } else {
-            index
+pub(super) struct VelocityColumns<'a> {
+    steamids: &'a [Option<u64>],
+    values: [Column<'a>; 4],
+    len: usize,
+}
+
+impl<'a> VelocityColumns<'a> {
+    pub fn new(df: &'a AHashMap<u32, PropColumn>, ids: &CommonPropertyIds) -> Self {
+        let steamids = match Column::by_id(df, ids.steamid_id).0 {
+            Some(VarVec::U64(ids)) => ids.as_slice(),
+            _ => &[],
         };
-        let mut adjusted_index = if belongs_to_player(df, prop_ids, offset_index, target_steamid) {
-            offset_index
-        } else {
-            index
-        };
-
-        // Get initial velocity values
-        let mut velocity = get_f32_value(df, &prop_ids.velocity_id, adjusted_index).unwrap_or(0.0);
-        let mut velocity_x =
-            get_f32_value(df, &prop_ids.velocity_x_id, adjusted_index).unwrap_or(0.0);
-        let mut velocity_y =
-            get_f32_value(df, &prop_ids.velocity_y_id, adjusted_index).unwrap_or(0.0);
-        let mut velocity_z =
-            get_f32_value(df, &prop_ids.velocity_z_id, adjusted_index).unwrap_or(0.0);
-
-        // If velocity is still 0, try to find the appropriate velocity data using smart search
-        if velocity == 0.0 && velocity_x == 0.0 && velocity_y == 0.0 {
-            if let Some(vel_idx) = Self::find_best_velocity_index(
-                df,
-                prop_ids,
-                index,
-                velocity_data_len,
-                target_steamid,
-                debug,
-            ) {
-                adjusted_index = vel_idx;
-                velocity = get_f32_value(df, &prop_ids.velocity_id, vel_idx).unwrap_or(0.0);
-                velocity_x = get_f32_value(df, &prop_ids.velocity_x_id, vel_idx).unwrap_or(0.0);
-                velocity_y = get_f32_value(df, &prop_ids.velocity_y_id, vel_idx).unwrap_or(0.0);
-                velocity_z = get_f32_value(df, &prop_ids.velocity_z_id, vel_idx).unwrap_or(0.0);
-
-                if debug && index <= 1 {
-                    println!(
-                        "DEBUG: Found velocity data for index {} at adjusted_index {} (offset={})",
-                        index,
-                        vel_idx,
-                        vel_idx as i32 - index as i32
-                    );
-                }
-            }
+        let values = [
+            ids.velocity_id,
+            ids.velocity_x_id,
+            ids.velocity_y_id,
+            ids.velocity_z_id,
+        ]
+        .map(|id| Column::by_id(df, id));
+        Self {
+            steamids,
+            values,
+            len: df.get(&ids.velocity_id).map_or(0, |v| v.len()),
         }
-
-        if debug && index == 0 {
-            println!("DEBUG: Velocity extraction - index={}, velocity_offset={}, adjusted_index={}, velocity_data_len={}", 
-                    index, velocity_offset, adjusted_index, velocity_data_len);
-            println!("DEBUG: Extracted velocity data - velocity={}, velocity_x={}, velocity_y={}, velocity_z={}", 
-                    velocity, velocity_x, velocity_y, velocity_z);
-        }
-
-        // Round all values to 2 decimal places
-        (
-            round_to_2_decimals(velocity),
-            round_to_2_decimals(velocity_x),
-            round_to_2_decimals(velocity_y),
-            round_to_2_decimals(velocity_z),
-        )
     }
 
-    /// Find the best velocity index using intelligent search patterns
-    ///
-    /// This method searches around the current index to find valid velocity data,
-    /// with special handling for the first few entries where velocity data patterns
-    /// might be more predictable.
-    fn find_best_velocity_index(
-        df: &AHashMap<u32, PropColumn>,
-        prop_ids: &CommonPropertyIds,
-        index: usize,
-        velocity_data_len: usize,
-        target_steamid: Option<u64>,
-        debug: bool,
-    ) -> Option<usize> {
-        let search_range = 3;
-        let mut best_velocity_idx = None;
+    pub fn at(&self, index: usize, offset: usize, debug: bool) -> (f32, f32, f32, f32) {
+        let target = self.steamids.get(index).copied().flatten();
+        let same_player = |i: usize| target.is_some() && self.steamids.get(i) == Some(&target);
+        let read = |i| self.values.map(|col| col.float(i).unwrap_or_default());
+        let shifted = index.saturating_add(offset);
+        let adjusted = if shifted < self.len && same_player(shifted) {
+            shifted
+        } else {
+            index
+        };
+        let mut sample = read(adjusted);
+        if sample[..3] == [0.0; 3] {
+            if let Some(row) = self.nearby(index, same_player) {
+                sample = read(row);
+                if debug {
+                    log::debug!("Velocity for row {index} sampled from {row}");
+                }
+            }
+        }
+        let [speed, x, y, z] = sample.map(round_to_2_decimals);
+        (speed, x, y, z)
+    }
 
-        // Search forward and backward to find valid velocity data
-        for offset in 1..=search_range {
-            // Try forward
-            let forward_idx = index + offset;
-            if forward_idx < velocity_data_len {
-                let test_velocity =
-                    get_f32_value(df, &prop_ids.velocity_id, forward_idx).unwrap_or(0.0);
-                if test_velocity > 0.1
-                    && belongs_to_player(df, prop_ids, forward_idx, target_steamid)
-                {
-                    // For the first few entries, try to find velocity data that corresponds better
-                    // to the expected values by checking if this looks like the right data
-                    if index == 0 && test_velocity > 90.0 && test_velocity < 100.0 {
-                        // This might be the right velocity for index 0
-                        let test_vel_x =
-                            get_f32_value(df, &prop_ids.velocity_x_id, forward_idx).unwrap_or(0.0);
-                        if test_vel_x > 20.0 && test_vel_x < 30.0 {
-                            best_velocity_idx = Some(forward_idx);
-                            break;
-                        }
-                    } else if index == 1 && test_velocity > 95.0 && test_velocity < 105.0 {
-                        // This might be the right velocity for index 1
-                        let test_vel_x =
-                            get_f32_value(df, &prop_ids.velocity_x_id, forward_idx).unwrap_or(0.0);
-                        if test_vel_x > 20.0 && test_vel_x < 30.0 {
-                            best_velocity_idx = Some(forward_idx);
-                            break;
-                        }
-                    } else if best_velocity_idx.is_none() {
-                        // Fallback: use any valid velocity data found
-                        best_velocity_idx = Some(forward_idx);
+    fn nearby(&self, index: usize, same_player: impl Fn(usize) -> bool) -> Option<usize> {
+        let mut best = None;
+        for offset in 1..=3 {
+            let forward = index + offset;
+            if forward < self.len && same_player(forward) {
+                let speed = self.values[0].float(forward).unwrap_or_default();
+                // Preserve the original first-two-row alignment preference.
+                let special = (index == 0 && speed > 90.0 && speed < 100.0)
+                    || (index == 1 && speed > 95.0 && speed < 105.0);
+                if special {
+                    let x = self.values[1].float(forward).unwrap_or_default();
+                    if x > 20.0 && x < 30.0 {
+                        return Some(forward);
                     }
+                } else if speed > 0.1 {
+                    best.get_or_insert(forward);
                 }
             }
-
-            // Try backward
-            if offset <= index {
-                let backward_idx = index - offset;
-                let test_velocity =
-                    get_f32_value(df, &prop_ids.velocity_id, backward_idx).unwrap_or(0.0);
-                if test_velocity > 0.1
-                    && belongs_to_player(df, prop_ids, backward_idx, target_steamid)
-                    && best_velocity_idx.is_none()
-                {
-                    best_velocity_idx = Some(backward_idx);
+            if best.is_none() && offset <= index {
+                let back = index - offset;
+                if same_player(back) && self.values[0].float(back).is_some_and(|v| v > 0.1) {
+                    best = Some(back);
                 }
             }
+            if index > 1 && best.is_some() {
+                break;
+            }
         }
-
-        if debug && best_velocity_idx.is_some() {
-            println!(
-                "DEBUG: Found best velocity index {:?} for main index {}",
-                best_velocity_idx, index
-            );
-        }
-
-        best_velocity_idx
+        best
     }
 }
 

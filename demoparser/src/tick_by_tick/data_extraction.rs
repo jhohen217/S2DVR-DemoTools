@@ -5,285 +5,157 @@
 
 use super::weapon_mapper::get_weapon_id_with_fallback;
 use ahash::AHashMap;
-use log::debug;
 use parser::first_pass::prop_controller::*;
 use parser::second_pass::variants::{PropColumn, VarVec};
 
-/// Extract an i32 value from the dataframe at the specified index
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_id` - The property ID to extract
-/// * `index` - The row index to extract from
-///
-/// # Returns
-/// * `Some(i32)` if the value exists and can be extracted
-/// * `None` if the property doesn't exist or the value is None
-pub fn get_i32_value(df: &AHashMap<u32, PropColumn>, prop_id: &u32, index: usize) -> Option<i32> {
-    if let Some(column) = df.get(prop_id) {
-        if let Some(VarVec::I32(values)) = &column.data {
-            if let Some(Some(value)) = values.get(index) {
-                return Some(*value);
-            }
+/// A column borrowed for the duration of one player pass. Absent columns
+/// and missing cells stay distinct from observed zeroes.
+#[derive(Clone, Copy)]
+pub(super) struct Column<'a>(pub Option<&'a VarVec>);
+
+impl<'a> Column<'a> {
+    pub fn by_id(df: &'a AHashMap<u32, PropColumn>, id: u32) -> Self {
+        Self(df.get(&id).and_then(|col| col.data.as_ref()))
+    }
+
+    pub fn named(
+        df: &'a AHashMap<u32, PropColumn>,
+        ids: &AHashMap<String, u32>,
+        name: &str,
+    ) -> Self {
+        ids.get(name).map_or(Self(None), |&id| Self::by_id(df, id))
+    }
+
+    pub fn unsigned(self, i: usize) -> Option<u32> {
+        match self.0? {
+            VarVec::U32(v) => *v.get(i)?,
+            VarVec::I32(v) => (*v.get(i)?).and_then(|n| n.try_into().ok()),
+            VarVec::F32(v) => v.get(i)?.map(|n| n as u32),
+            _ => None,
         }
     }
-    None
-}
 
-/// Extract a u32 value from the dataframe at the specified index
-///
-/// Supports automatic conversion from F32 to U32 for compatibility.
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_id` - The property ID to extract
-/// * `index` - The row index to extract from
-///
-/// # Returns
-/// * `Some(u32)` if the value exists and can be extracted/converted
-/// * `None` if the property doesn't exist or the value is None
-pub fn get_u32_value(df: &AHashMap<u32, PropColumn>, prop_id: &u32, index: usize) -> Option<u32> {
-    if let Some(column) = df.get(prop_id) {
-        if let Some(data) = &column.data {
-            match data {
-                VarVec::U32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return Some(*value);
-                    }
-                }
-                VarVec::F32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return Some(*value as u32);
-                    }
-                }
-                VarVec::I32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        if *value >= 0 {
-                            return Some(*value as u32);
-                        }
-                    }
-                }
-                _ => {}
-            }
+    pub fn float(self, i: usize) -> Option<f32> {
+        match self.0? {
+            VarVec::F32(v) => *v.get(i)?,
+            VarVec::I32(v) => v.get(i)?.map(|n| n as f32),
+            VarVec::U32(v) => v.get(i)?.map(|n| n as f32),
+            _ => None,
         }
     }
-    None
+
+    pub fn text(self, i: usize) -> Option<&'a str> {
+        let VarVec::String(v) = self.0? else {
+            return None;
+        };
+        v.get(i)?.as_deref()
+    }
+
+    pub fn boolean(self, i: usize) -> Option<bool> {
+        let VarVec::Bool(v) = self.0? else {
+            return None;
+        };
+        *v.get(i)?
+    }
+
+    pub fn flag(self, i: usize) -> u32 {
+        let value = match self.0 {
+            Some(VarVec::I32(v)) => v.get(i).copied().flatten().map(|n| n > 0),
+            Some(VarVec::U32(v)) => v.get(i).copied().flatten().map(|n| n > 0),
+            _ => self.boolean(i),
+        };
+        u32::from(value.unwrap_or(false))
+    }
+
+    pub fn signed(self, i: usize) -> Option<i32> {
+        let VarVec::I32(v) = self.0? else { return None };
+        *v.get(i)?
+    }
 }
 
-/// Extract an f32 value from the dataframe at the specified index
-///
-/// Supports automatic conversion from I32 and U32 to F32 for compatibility.
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_id` - The property ID to extract
-/// * `index` - The row index to extract from
-///
-/// # Returns
-/// * `Some(f32)` if the value exists and can be extracted/converted
-/// * `None` if the property doesn't exist or the value is None
-pub fn get_f32_value(df: &AHashMap<u32, PropColumn>, prop_id: &u32, index: usize) -> Option<f32> {
-    if let Some(column) = df.get(prop_id) {
-        if let Some(data) = &column.data {
-            match data {
-                VarVec::F32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return Some(*value);
-                    }
-                }
-                VarVec::I32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return Some(*value as f32);
-                    }
-                }
-                VarVec::U32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return Some(*value as f32);
-                    }
-                }
-                _ => {}
-            }
+pub fn get_xyz_value(df: &AHashMap<u32, PropColumn>, id: &u32, i: usize) -> Option<[f32; 3]> {
+    let VarVec::XYZVec(v) = Column::by_id(df, *id).0? else {
+        return None;
+    };
+    *v.get(i)?
+}
+
+pub fn get_i32_value(df: &AHashMap<u32, PropColumn>, id: &u32, i: usize) -> Option<i32> {
+    Column::by_id(df, *id).signed(i)
+}
+
+pub fn get_u32_value(df: &AHashMap<u32, PropColumn>, id: &u32, i: usize) -> Option<u32> {
+    Column::by_id(df, *id).unsigned(i)
+}
+
+pub fn get_f32_value(df: &AHashMap<u32, PropColumn>, id: &u32, i: usize) -> Option<f32> {
+    Column::by_id(df, *id).float(i)
+}
+
+pub fn get_bool_as_u32(df: &AHashMap<u32, PropColumn>, id: &u32, i: usize) -> u32 {
+    Column::by_id(df, *id).flag(i)
+}
+
+pub fn get_string_value(df: &AHashMap<u32, PropColumn>, id: &u32, i: usize) -> Option<String> {
+    Column::by_id(df, *id).text(i).map(str::to_owned)
+}
+
+pub(super) struct WeaponColumns<'a> {
+    ids: [Column<'a>; 3],
+    name: Column<'a>,
+}
+
+impl<'a> WeaponColumns<'a> {
+    pub fn new(df: &'a AHashMap<u32, PropColumn>, names: &AHashMap<String, u32>) -> Self {
+        let ids = [
+            "unItemDefIdx",
+            "CCSPlayerController.CCSPlayerController_InventoryServices.ServerAuthoritativeWeaponSlot_t.unItemDefIdx",
+            "m_iItemDefinitionIndex",
+        ].map(|key| Column::named(df, names, key));
+        Self {
+            ids,
+            name: Column::by_id(df, WEAPON_NAME_ID),
         }
     }
-    None
-}
 
-/// Extract a Source vector value without decomposing or re-axing it.
-pub fn get_xyz_value(
-    df: &AHashMap<u32, PropColumn>,
-    prop_id: &u32,
-    index: usize,
-) -> Option<[f32; 3]> {
-    if let Some(column) = df.get(prop_id) {
-        if let Some(VarVec::XYZVec(values)) = &column.data {
-            if let Some(Some(value)) = values.get(index) {
-                return Some(*value);
-            }
-        }
+    pub fn at(&self, index: usize) -> String {
+        let id = self
+            .ids
+            .iter()
+            .find_map(|col| col.unsigned(index).filter(|&id| id > 0));
+        get_weapon_id_with_fallback(id, self.name.text(index)).to_string()
     }
-    None
 }
 
-/// Extract a String value from the dataframe at the specified index
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_id` - The property ID to extract
-/// * `index` - The row index to extract from
-///
-/// # Returns
-/// * `Some(String)` if the value exists and can be extracted
-/// * `None` if the property doesn't exist or the value is None
-pub fn get_string_value(
-    df: &AHashMap<u32, PropColumn>,
-    prop_id: &u32,
-    index: usize,
-) -> Option<String> {
-    if let Some(column) = df.get(prop_id) {
-        if let Some(VarVec::String(values)) = &column.data {
-            if let Some(Some(value)) = values.get(index) {
-                return Some(value.clone());
-            }
-        }
-    }
-    None
-}
-
-/// Extract a boolean value as u32 (0 or 1) from the dataframe at the specified index
-///
-/// Supports automatic conversion from Bool, U32, and I32 types.
-/// Returns 1 for true/non-zero values, 0 for false/zero values.
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_id` - The property ID to extract
-/// * `index` - The row index to extract from
-///
-/// # Returns
-/// * `1` for true/non-zero values
-/// * `0` for false/zero values or if the property doesn't exist
-pub fn get_bool_as_u32(df: &AHashMap<u32, PropColumn>, prop_id: &u32, index: usize) -> u32 {
-    if let Some(column) = df.get(prop_id) {
-        if let Some(data) = &column.data {
-            match data {
-                VarVec::Bool(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return if *value { 1 } else { 0 };
-                    }
-                }
-                VarVec::U32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return if *value > 0 { 1 } else { 0 };
-                    }
-                }
-                VarVec::I32(values) => {
-                    if let Some(Some(value)) = values.get(index) {
-                        return if *value > 0 { 1 } else { 0 };
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    0
-}
-
-/// Extract weapon ID with fallback mechanisms
-///
-/// Tries multiple property names to find the weapon ID, using proper weapon mapping
-/// to handle CS2 weapon ID conversions and normalization.
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `name_to_id` - Mapping of property names to their IDs
-/// * `index` - The row index to extract from
-/// * `debug_first_tick` - Whether to print debug info for the first tick
-///
-/// # Returns
-/// * The weapon ID as String, properly normalized using weapon mapper
 pub fn extract_weapon_id(
     df: &AHashMap<u32, PropColumn>,
-    name_to_id: &AHashMap<String, u32>,
+    names: &AHashMap<String, u32>,
     index: usize,
-    debug_first_tick: bool,
+    _debug: bool,
 ) -> String {
-    let mut raw_weapon_id: Option<u32> = None;
-
-    // Try weapon ID properties in order of preference
-    let weapon_id_properties = [
-        "unItemDefIdx",
-        "CCSPlayerController.CCSPlayerController_InventoryServices.ServerAuthoritativeWeaponSlot_t.unItemDefIdx",
-        "m_iItemDefinitionIndex",
-    ];
-
-    for prop_name in &weapon_id_properties {
-        if let Some(weapon_itemid_id) = name_to_id.get(*prop_name) {
-            if let Some(id) = get_u32_value(df, weapon_itemid_id, index) {
-                if debug_first_tick {
-                    debug!("Found weapon ID {} from property {}", id, prop_name);
-                }
-                // The active-weapon aliases above identify a weapon entity.
-                // Do not consult CCSPlayerPawn.m_iItemDefinitionIndex here:
-                // that belongs to the player's wearable glove and can be a
-                // valid non-zero value (for example 5030), not a weapon.
-                if id > 0 {
-                    raw_weapon_id = Some(id);
-                    break;
-                }
-            }
-        }
-    }
-
-    // Use weapon mapper to get proper ID with fallback logic
-    let weapon_name = if raw_weapon_id.is_none() || debug_first_tick {
-        get_string_value(df, &WEAPON_NAME_ID, index)
-    } else {
-        None
-    };
-    let final_weapon_id = get_weapon_id_with_fallback(raw_weapon_id, weapon_name.as_deref());
-
-    if debug_first_tick {
-        debug!(
-            "Final weapon ID: {} (raw: {:?}, name: {:?})",
-            final_weapon_id, raw_weapon_id, weapon_name
-        );
-    }
-
-    final_weapon_id.to_string()
+    WeaponColumns::new(df, names).at(index)
 }
 
-/// Calculate mouse velocity from yaw changes between ticks
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `yaw_id` - The yaw property ID
-/// * `current_index` - Current tick index
-/// * `current_yaw` - Current yaw value
-///
-/// # Returns
-/// * The calculated mouse velocity as f32
 pub fn calculate_mouse_velocity(
     df: &AHashMap<u32, PropColumn>,
-    yaw_id: &u32,
-    current_index: usize,
-    current_yaw: f32,
+    id: &u32,
+    i: usize,
+    yaw: f32,
 ) -> f32 {
-    if current_index > 0 {
-        let prev_yaw = get_f32_value(df, yaw_id, current_index - 1).unwrap_or(0.0);
-        let yaw_diff = current_yaw - prev_yaw;
+    mouse_velocity(Column::by_id(df, *id), i, yaw)
+}
 
-        // Normalize to handle wraparound
-        let normalized_diff = if yaw_diff > 180.0 {
-            yaw_diff - 360.0
-        } else if yaw_diff < -180.0 {
-            yaw_diff + 360.0
-        } else {
-            yaw_diff
-        };
-
-        normalized_diff.abs()
+pub(super) fn mouse_velocity(yaws: Column<'_>, i: usize, yaw: f32) -> f32 {
+    if i == 0 {
+        return 0.0;
+    }
+    let delta = yaw - yaws.float(i - 1).unwrap_or_default();
+    if delta > 180.0 {
+        (delta - 360.0).abs()
+    } else if delta < -180.0 {
+        (delta + 360.0).abs()
     } else {
-        0.0
+        delta.abs()
     }
 }
 

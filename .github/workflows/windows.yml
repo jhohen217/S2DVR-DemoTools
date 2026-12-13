@@ -14,6 +14,17 @@ jobs:
       CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@v4
+      - name: Cache shared Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/release/build
+            target/release/deps
+            target/release/.fingerprint
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Build, test and stage Windows tools
         shell: pwsh
         run: ./build.ps1 -Test -Package

@@ -289,8 +289,8 @@ fn extract_to_memory(compressed_path: &Path) -> Result<Vec<u8>> {
         .ok_or_else(|| anyhow!("Invalid file extension"))?;
 
     let compressed_size = std::fs::metadata(compressed_path)?.len();
-    println!(
-        "DEBUG: Decompressing {} (compressed size: {} bytes)",
+    log::debug!(
+        "Decompressing {} (compressed size: {} bytes)",
         compressed_path.display(),
         compressed_size
     );
@@ -301,7 +301,7 @@ fn extract_to_memory(compressed_path: &Path) -> Result<Vec<u8>> {
             let mut decoder = GzDecoder::new(input_file);
             let mut buffer = Vec::new();
             let bytes_read = io::Read::read_to_end(&mut decoder, &mut buffer)?;
-            println!("DEBUG: Decompressed {} bytes from .gz file", bytes_read);
+            log::debug!("Decompressed {} bytes from .gz file", bytes_read);
             if buffer.len() < 1024 {
                 return Err(anyhow!(
                     "Decompressed buffer suspiciously small: {} bytes",
@@ -315,7 +315,7 @@ fn extract_to_memory(compressed_path: &Path) -> Result<Vec<u8>> {
             let mut decoder = zstd::Decoder::new(input_file)?;
             let mut buffer = Vec::new();
             let bytes_read = io::Read::read_to_end(&mut decoder, &mut buffer)?;
-            println!("DEBUG: Decompressed {} bytes from .zst file", bytes_read);
+            log::debug!("Decompressed {} bytes from .zst file", bytes_read);
             if buffer.len() < 1024 {
                 return Err(anyhow!(
                     "Decompressed buffer suspiciously small: {} bytes",

@@ -9,6 +9,7 @@ autobins = false
 [features]
 default = []
 fixture-tests = []
+research = []
 
 [[bin]]
 name = "s2dvr-writer"
@@ -37,9 +38,3 @@ mimalloc = { version = "0.1.52", default-features = false }
 
 [build-dependencies]
 zstd = "0.13"
-
-[profile.release]
-debug = false
-strip = true
-lto = "fat"
-codegen-units = 1

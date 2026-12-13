@@ -167,6 +167,7 @@ fn leaf<'a>(classes: &'a [Class], class: u32, path: &[i32]) -> Result<&'a Field>
     );
     Ok(field)
 }
+#[cfg(feature = "research")]
 pub(super) fn restore_leaf<'a>(
     classes: &'a [Class],
     class: u32,
@@ -248,6 +249,7 @@ pub fn borrow_generated_body_state(
 
 // Baseline borrowing is restricted to verified quantized zero root offsets.
 // It does not manufacture a zero encoding or infer the recipient's default.
+#[cfg(feature = "research")]
 pub(super) fn borrow_baseline_root_zeros(
     target: &[u8],
     donor: &[u8],

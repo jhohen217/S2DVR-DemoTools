@@ -144,10 +144,11 @@ async function main() {
 	}
 	const binaryName = `${binTarget.name}.exe`;
 
+	const upgradeRoot = join(metadata.workspace_root, 'cs2-demo-upgrade');
 	const binaryPath = join(metadata.target_directory, 'release', binaryName);
 	if (forceBuild || !(await Bun.file(binaryPath).exists())) {
 		console.log(`Building ${packageName} (release)...`);
-		await $`cargo build --release -p ${packageName}`;
+		await $`cargo build --locked --release -p ${packageName}`;
 	}
 
 	if (!(await Bun.file(binaryPath).exists())) {
@@ -156,8 +157,8 @@ async function main() {
 
 	const entries: Zippable = {
 		[binaryName]: await readBytes(binaryPath),
-		LICENSE: await readBytes(join(metadata.workspace_root, 'LICENSE')),
-		'README.md': await readBytes(join(metadata.workspace_root, 'README.md')),
+		LICENSE: await readBytes(join(upgradeRoot, 'LICENSE')),
+		'README.md': await readBytes(join(upgradeRoot, 'README.md')),
 	};
 
 	const crates = collectRuntimeExternalCrates(metadata, rootPkg.id);
@@ -184,7 +185,7 @@ async function main() {
 	}
 
 	const zipped = zipSync(entries, { level: 9 });
-	const outDir = join(metadata.workspace_root, DIST_DIR);
+	const outDir = join(upgradeRoot, DIST_DIR);
 	await mkdir(outDir, { recursive: true });
 
 	const outPath = join(outDir, `${packageName}-${rootPkg.version}.zip`);

@@ -130,7 +130,7 @@ pub struct TickRecord {
 
     // Team information
     #[serde(rename = "Team")]
-    pub team: String,
+    pub team: super::team_parser::Side,
 
     // Weapon state
     #[serde(rename = "Ammo")]
@@ -209,7 +209,7 @@ pub struct TickRecord {
     /// Optional active-weapon cosmetic state.  Kept out of the legacy CSV
     /// representation; S2R v6 normalizes it into a compact signature table.
     #[serde(skip)]
-    pub weapon_cosmetic: Option<WeaponCosmeticObservation>,
+    pub weapon_cosmetic: Option<std::sync::Arc<WeaponCosmeticObservation>>,
 
     /// Optional glove cosmetic state.  See `weapon_cosmetic` above.
     #[serde(skip)]
@@ -244,7 +244,7 @@ impl Default for TickRecord {
             view_pitch: 0.0,
             view_yaw: 0.0,
             steamid: 0,
-            team: String::new(),
+            team: Default::default(),
             ammo: 0,
             in_reload: 0,
             scoped: 0,

@@ -93,7 +93,7 @@ Use stable Rust for x86_64-pc-windows-msvc, the Visual Studio 2022 C++ build too
 .\build.ps1 -Test -Package
 ```
 
-Omit -Test to build without running tests. The first build compiles bundled DuckDB. The script uses separate Cargo workspaces with locked dependencies and stages the three tools in dist/windows-x64. The package flag creates dist/S2DVR-DemoTools-windows-x64.zip from an explicit file list. Checked-in generated protocol sources support ordinary builds. S2DVR_UPGRADE_CACHE can override the default temporary cache directory.
+Omit -Test to build without running tests. The first build compiles bundled DuckDB. The script builds the three executables together from the root Cargo workspace and lockfile and stages the three tools in dist/windows-x64. The package flag creates dist/S2DVR-DemoTools-windows-x64.zip from an explicit file list. Checked-in generated protocol sources support ordinary builds. S2DVR_UPGRADE_CACHE can override the default temporary cache directory.
 
 For a local integration check, pass an uncompressed legacy recording and a valid round. This requires Python 3.11 or later.
 
@@ -111,7 +111,7 @@ python scripts/verify-storage.py .\clips --baseline C:\previous\s2dvr-parser.exe
 
 The standalone parser tests in `src/parser` use a local `test_demo.dem` fixture with SHA-256 `84a1a4191302bdd2a3bbb5a727842093744b1fb1a228aeec630369e44b622cb2`. Run `cargo test --locked --lib` from that directory with the fixture present. The recording is excluded from releases.
 
-The optional collection browser can be built from demoparser with `cargo build --release --locked --bin s2dvr-browser`. The older S2R fixture generators are [archived in the original fork](https://github.com/jhohen217/demoparser/tree/ff9e156fca420ed93c6c0165c7fa6f303d8b5cb0/src/demoparser_rust/src/bin). Keep frozen reader fixtures separate from current writer output.
+The optional collection browser builds with `cargo build --release --locked -p collection_browser --bin s2dvr-browser`. The optional DemoWriter inventory audit and generated-body restore experiments require `--features demo-writer/research`. The standard tools omit those experiments. Run `cargo test --locked -p demo-writer --lib --features research` to exercise them. The older S2R fixture generators are [archived in the original fork](https://github.com/jhohen217/demoparser/tree/ff9e156fca420ed93c6c0165c7fa6f303d8b5cb0/src/demoparser_rust/src/bin). Keep frozen reader fixtures separate from current writer output.
 
 To exercise light injection, add `--light donor.dem ENTITY TICK` to the verification command. Choose a static omni, barn or rect light whose class is unused in the upgraded clip. The donor and clip must share a schema and both contain the requested tick. The check reads back the injected entity and compares its fields, allowing the hierarchy ID to change.
 

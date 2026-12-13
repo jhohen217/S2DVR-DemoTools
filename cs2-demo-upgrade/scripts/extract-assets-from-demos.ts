@@ -4,7 +4,7 @@ import { $ } from 'bun';
 
 import { requireEnv } from './shared';
 
-const EXTRACT_REF_BIN = resolve('./target/release/extract-ref.exe');
+const EXTRACT_REF_BIN = resolve(Bun.env.CARGO_TARGET_DIR ?? '../target', 'release/extract-ref.exe');
 const OUT_14089 = resolve('./data/14089_reference.json');
 const OUT_14155 = resolve('./data/14155_target.json');
 
@@ -26,7 +26,7 @@ async function ensureCompiled(binPath: string): Promise<void> {
 		return;
 	}
 	console.log('extract-ref binary not found, building release binary...');
-	await $`cargo build --release -p extract-ref`;
+	await $`cargo build --locked --release -p extract-ref`;
 	if (!(await Bun.file(binPath).exists())) {
 		throw new Error(`extract-ref binary still missing after build: ${binPath}`);
 	}

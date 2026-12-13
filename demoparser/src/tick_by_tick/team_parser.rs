@@ -38,18 +38,6 @@ fn get_u32_from_varvec(data: &Option<VarVec>, index: usize) -> Option<u32> {
     None
 }
 
-/*
-/// Extract a String value from VarVec at the specified index
-fn get_string_from_varvec(data: &Option<VarVec>, index: usize) -> Option<String> {
-    if let Some(VarVec::String(vec)) = data {
-        if let Some(Some(value)) = vec.get(index) {
-            return Some(value.clone());
-        }
-    }
-    None
-}
-*/
-
 /// Get data length from a VarVec
 fn get_data_length(data: &Option<VarVec>) -> usize {
     match data {
@@ -91,137 +79,65 @@ pub fn team_number_to_name(team_num: i32) -> String {
 /// value for a player only when this particular row is sparse.
 pub fn team_at_row(
     df: &AHashMap<u32, PropColumn>,
-    name_to_id: &AHashMap<String, u32>,
+    names: &AHashMap<String, u32>,
     index: usize,
 ) -> Option<String> {
-    const TEAM_PROPERTIES: &[&str] = &[
-        "CCSPlayerPawn.m_iTeamNum",
-        "CCSPlayerController.m_iTeamNum",
-        "team_num",
-        "m_iTeamNum",
-        "team_number",
-        "team",
-    ];
-
-    TEAM_PROPERTIES.iter().find_map(|property| {
-        let column = df.get(name_to_id.get(*property)?)?;
-        let team_number = get_i32_from_varvec(&column.data, index)
-            .or_else(|| get_u32_from_varvec(&column.data, index).map(|value| value as i32))?;
-        matches!(team_number, 2 | 3).then(|| team_number_to_name(team_number))
-    })
+    TeamColumns::new(df, names)
+        .at(index)
+        .map(|side| side.as_str().to_owned())
 }
 
-/// Extract team information for a specific steamid
-///
-/// This function looks through the dataframe to find team information for a given player.
-/// It tries multiple property sources and handles various data types.
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_controller` - Property controller for name mapping
-/// * `target_steamid` - The steamid to find team info for
-/// * `_index` - The data index to look at
-///
-/// # Returns
-/// * `Some(String)` if team information is found
-/// * `None` if no team information can be determined
-/*
-pub fn extract_team_for_steamid(
-    df: &AHashMap<u32, PropColumn>,
-    prop_controller: &parser::first_pass::prop_controller::PropController,
-    target_steamid: u64,
-    _index: usize,
-) -> Option<String> {
-    // First, find the steamid property to match against
-    let mut steamid_prop_id = None;
-    let mut team_prop_id = None;
-
-    // Look for steamid and team properties
-    for (prop_id, column) in df {
-        if let Some(prop_name) = prop_controller.id_to_name.get(prop_id) {
-            match prop_name.as_str() {
-                "CCSPlayerController.m_steamID" => {
-                    steamid_prop_id = Some(*prop_id);
-                    debug!("Found mapped steamid property: {}", prop_name);
-                },
-                "steamid" => {
-                    if steamid_prop_id.is_none() {
-                        steamid_prop_id = Some(*prop_id);
-                        debug!("Found explicit steamid property");
-                    }
-                },
-                "CCSPlayerController.m_iTeamNum" | "CCSPlayerPawn.m_iTeamNum" => {
-                    team_prop_id = Some(*prop_id);
-                    debug!("Found tick-specific team property: {}", prop_name);
-                },
-                "m_iTeamNum" | "team_number" | "team" => {
-                    if team_prop_id.is_none() {
-                        team_prop_id = Some(*prop_id);
-                    }
-                },
-                _ => {
-                    // Check for unknown properties that might contain steamid data
-                    if prop_name == "Unknown" && steamid_prop_id.is_none() {
-                        if let Some(VarVec::U64(vec)) = &column.data {
-                            if let Some(Some(first_val)) = vec.first() {
-                                // SteamIDs are typically large numbers starting with 765611...
-                                if *first_val > 76500000000000000 {
-                                    steamid_prop_id = Some(*prop_id);
-                                    debug!("Found steamid data in property ID {} (value: {})", prop_id, first_val);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // If we have both steamid and team properties, try to match and extract
-    if let (Some(steamid_id), Some(team_id)) = (steamid_prop_id, team_prop_id) {
-        let steamid_column = &df[&steamid_id];
-        let team_column = &df[&team_id];
-
-        let steamid_len = get_data_length(&steamid_column.data);
-        let team_len = get_data_length(&team_column.data);
-        let data_len = steamid_len.min(team_len);
-
-        // Look for our target steamid
-        for i in 0..data_len {
-            if let Some(steamid) = get_u64_from_varvec(&steamid_column.data, i) {
-                if steamid == target_steamid {
-                    // Found our player, extract team
-                    let team_name = if let Some(team_num) = get_i32_from_varvec(&team_column.data, i) {
-                        team_number_to_name(team_num)
-                    } else if let Some(team_num) = get_u32_from_varvec(&team_column.data, i) {
-                        team_number_to_name(team_num as i32)
-                    } else {
-                        "Unknown".to_string()
-                    };
-
-                    debug!("Found team {} for steamid {}", team_name, target_steamid);
-                    return Some(team_name);
-                }
-            }
-        }
-    }
-
-    debug!("No team information found for steamid {}", target_steamid);
-    None
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub enum Side {
+    T,
+    CT,
+    #[default]
+    Unknown,
 }
-*/
 
-/// Build a team lookup map from the dataframe
-///
-/// This function creates a HashMap that maps steamids to team names for efficient lookup.
-/// It processes the entire dataframe once to build the lookup table.
-///
-/// # Arguments
-/// * `df` - The dataframe containing property columns
-/// * `prop_controller` - Property controller for name mapping
-///
-/// # Returns
-/// * HashMap mapping steamid to team name
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::T => "T",
+            Self::CT => "CT",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+pub(super) struct TeamColumns<'a>([super::data_extraction::Column<'a>; 6]);
+
+impl<'a> TeamColumns<'a> {
+    pub fn new(df: &'a AHashMap<u32, PropColumn>, names: &AHashMap<String, u32>) -> Self {
+        Self(
+            [
+                "CCSPlayerPawn.m_iTeamNum",
+                "CCSPlayerController.m_iTeamNum",
+                "team_num",
+                "m_iTeamNum",
+                "team_number",
+                "team",
+            ]
+            .map(|key| super::data_extraction::Column::named(df, names, key)),
+        )
+    }
+
+    pub fn at(&self, index: usize) -> Option<Side> {
+        self.0.iter().find_map(|col| {
+            let team = match col.0? {
+                VarVec::I32(v) => (*v.get(index)?)?,
+                VarVec::U32(v) => (*v.get(index)?)? as i32,
+                _ => return None,
+            };
+            match team {
+                2 => Some(Side::T),
+                3 => Some(Side::CT),
+                _ => None,
+            }
+        })
+    }
+}
+
 pub fn build_team_lookup_map(
     df: &AHashMap<u32, PropColumn>,
     prop_controller: &parser::first_pass::prop_controller::PropController,
