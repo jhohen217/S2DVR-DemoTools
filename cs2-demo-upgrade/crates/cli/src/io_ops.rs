@@ -65,6 +65,19 @@ mod partial_tests {
 	use super::*;
 
 	#[test]
+	fn compressed_inputs_keep_match_names_and_reject_ambiguous_outputs() {
+		for name in ["match.v1.dem.gz", "match.v1.dem.ZST"] {
+			let path = Path::new(name);
+			assert!(is_demo_candidate(path));
+			assert_eq!(default_output_path(path), Path::new("match.v1_upgraded.dem"));
+		}
+		assert!(!is_demo_candidate(Path::new("match_upgraded.dem.gz")));
+		assert!(!is_demo_candidate(Path::new("misc.gz")));
+		let inputs = [PathBuf::from("match.dem.gz"), PathBuf::from("match.dem")];
+		assert!(collect_batch_jobs(&inputs, None, false).is_err());
+	}
+
+	#[test]
 	fn concurrent_partial_writes_are_isolated_until_commit() {
 		let dir = tempfile::tempdir().unwrap();
 		let target = dir.path().join("output.dem");
@@ -91,10 +104,30 @@ pub(crate) fn map_file(path: &Path) -> Result<Mmap> {
 	unsafe { Mmap::map(&file) }.with_context(|| format!("map {}", path.display()))
 }
 
+pub(crate) fn is_archive(path: &Path) -> bool {
+	path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gz") || e.eq_ignore_ascii_case("zst"))
+}
+
+fn demo_name(input: &Path) -> &Path {
+	if is_archive(input) {
+		Path::new(input.file_stem().unwrap_or_default())
+	} else {
+		input
+	}
+}
+
 pub(crate) fn default_output_path(input: &Path) -> PathBuf {
-	let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
-	let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("dem");
-	input.with_file_name(format!("{stem}{UPGRADED_SUFFIX}.{ext}"))
+	let name = demo_name(input);
+	let stem = if is_archive(input) && !name.extension().is_some_and(|e| e.eq_ignore_ascii_case("dem")) {
+		name.file_name()
+	} else {
+		name.file_stem()
+	};
+	let mut output = stem.unwrap_or_default().to_os_string();
+	output.push(UPGRADED_SUFFIX);
+	output.push(".");
+	output.push(name.extension().filter(|ext| ext.eq_ignore_ascii_case("dem")).unwrap_or("dem".as_ref()));
+	input.with_file_name(output)
 }
 
 pub(crate) fn ensure_distinct_output(input: &Path, out_path: &Path) -> Result<()> {
@@ -109,6 +142,7 @@ pub(crate) fn ensure_distinct_output(input: &Path, out_path: &Path) -> Result<()
 }
 
 fn is_demo_candidate(path: &Path) -> bool {
+	let path = demo_name(path);
 	let is_dem = path
 		.extension()
 		.and_then(|e| e.to_str())

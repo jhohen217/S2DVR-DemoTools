@@ -1399,7 +1399,6 @@ dependencies = [
  "anyhow",
  "clap",
  "csgoproto",
- "flate2",
  "memmap2 0.9.5",
  "mimalloc",
  "parser",
@@ -2732,14 +2731,12 @@ dependencies = [
  "chrono",
  "csv",
  "dashmap",
- "flate2",
  "memmap2 0.9.5",
  "once_cell",
  "parser",
  "serde",
  "serde_json",
  "tempfile",
- "zstd",
 ]
 
 [[package]]
@@ -3739,6 +3736,7 @@ dependencies = [
  "bytes",
  "csgoproto",
  "derive_more",
+ "flate2",
  "itertools 0.13.0",
  "lazy_static",
  "libc",
@@ -3753,6 +3751,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snap",
+ "zstd",
 ]
 
 [[package]]

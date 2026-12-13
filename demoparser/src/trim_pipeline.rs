@@ -66,32 +66,34 @@ pub fn build_trim_plans(
     collections: &[Vec<KillCollection>],
     source_paths: &[(PathBuf, PathBuf)],
 ) -> Result<Vec<SourceTrimPlan>> {
-    let origins: HashMap<String, (PathBuf, PathBuf)> = source_paths
-        .iter()
-        .map(|(materialized, original)| {
-            // Both discovery caches are keyed by the exact input spelling. Canonicalize
-            // for matching and provenance only (Windows adds a verbatim path prefix).
-            let original = original.canonicalize().unwrap_or_else(|_| original.clone());
-            (path_key(materialized), (materialized.clone(), original))
-        })
-        .collect();
+    // Collections normally identify the durable source. Also accept callers
+    // that still identify an extracted demo by its temporary path.
+    let mut origins = HashMap::with_capacity(source_paths.len());
+    for (materialized, original) in source_paths {
+        let key = path_key(original);
+        if materialized != original {
+            origins.insert(path_key(materialized), (materialized, original, key.clone()));
+        }
+        origins.insert(key.clone(), (materialized, original, key));
+    }
     let mut plans: HashMap<String, SourceTrimPlan> = HashMap::new();
-
+    // A demo commonly supplies many collections. Resolve its filesystem path once.
+    let mut resolved = HashMap::new();
     for collection in collections.iter().flatten() {
-        let materialized_key = path_key(Path::new(&collection.demo_path));
-        let (materialized, original) =
-            origins.get(&materialized_key).cloned().with_context(|| {
-                format!(
-                    "collection {} round {} lost its source provenance for {}",
-                    collection.demo_name, collection.round, collection.demo_path
-                )
-            })?;
-        let original_key = path_key(&original);
+        let key = resolved.entry(collection.demo_path.as_str())
+            .or_insert_with(|| path_key(Path::new(&collection.demo_path)));
+        let &(materialized, original, ref original_key) = origins.get(key).with_context(|| {
+            format!(
+                "collection {} round {} lost its source provenance for {}",
+                collection.demo_name, collection.round, collection.demo_path
+            )
+        })?;
         plans
-            .entry(original_key)
+            .entry(original_key.clone())
             .or_insert_with(|| SourceTrimPlan {
-                original_path: original,
-                materialized_path: materialized,
+                original_path: original.canonicalize().unwrap_or_else(|_| original.clone()),
+                // The discovery cache uses the exact input spelling.
+                materialized_path: materialized.clone(),
                 rounds: BTreeMap::new(),
             })
             .rounds
@@ -781,6 +783,26 @@ mod tests {
                 && asset.source_path.as_deref() == Some(source.to_string_lossy().as_ref())
                 && asset.source_bytes == Some(11)
         }));
+    }
+
+    #[test]
+    fn archive_and_extraction_resolve_to_one_plan_with_durable_provenance() {
+        let original = PathBuf::from("sources/match.dem.gz");
+        let extracted = PathBuf::from("scratch/private/match.dem");
+        let collection = |path: &Path, round| KillCollection {
+            demo_name: "match".into(),
+            demo_path: path.to_string_lossy().into_owned(),
+            round,
+            ..Default::default()
+        };
+        let plans = build_trim_plans(
+            &[vec![collection(&original, 1), collection(&extracted, 2)]],
+            &[(extracted.clone(), original.clone())],
+        ).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].original_path, original);
+        assert_eq!(plans[0].materialized_path, extracted);
+        assert_eq!(plans[0].rounds.len(), 2);
     }
 
     #[test]

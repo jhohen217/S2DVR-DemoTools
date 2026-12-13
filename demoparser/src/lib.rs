@@ -1,6 +1,5 @@
 pub mod round_replay;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -797,6 +796,10 @@ where
         let completed_batch_files = batch_decompressed.demo_files;
         let batch_demo_files = completed_batch_files.clone();
         let batch_decompressed_files = batch_decompressed.decompressed_files;
+        let extraction_dirs: HashMap<_, _> = batch_decompressed_files.iter()
+            .filter_map(|(file, source)| Some((source.clone(), file.parent()?.to_path_buf())))
+            .collect();
+        let scratch = batch_decompressed.scratch;
 
         // Spawn blocking task for CPU intensive work
         let config_clone = config.clone();
@@ -811,6 +814,8 @@ where
 
         let batch_outcome =
             task::spawn_blocking(move || {
+                // Keep extracted inputs alive through replay writes, including cancellation.
+                let _scratch = scratch;
                 crash_logger::log_info(&format!(
                     "Entering spawn_blocking task for batch {}",
                     batch_idx + 1
@@ -1052,10 +1057,16 @@ where
                                                 }
                                             };
 
-                                            // Pass buffer to tickbytick processor for RAM updates
+                                            // Resolve disk-backed replays against this exact archive's private extraction.
+                                            let extracted_config = extraction_dirs.get(std::path::Path::new(demo_path))
+                                                .map(|directory| {
+                                                    let mut config = config_clone.clone();
+                                                    config.paths.unzip_dir = Some(directory.clone());
+                                                    config
+                                                });
                                             let result = crate::demo_processor::process_tick_by_tick_with_progress(
                                                 tbt_data,
-                                                &config_clone,
+                                                extracted_config.as_ref().unwrap_or(&config_clone),
                                                 &master_file_lock_clone,
                                                 collection_nums.as_deref(),
                                                 Some(&collection_buffer),
@@ -1129,9 +1140,6 @@ where
                                 });
                                 Ok(local_tbt_results)
                         })?;
-
-                        // Cleanup decompressed files
-                        cleanup_decompressed_files(&batch_decompressed_files)?;
 
                         // Log batch completion
                         let total_collections = local_batch_results.collection_count();
@@ -1247,11 +1255,7 @@ where
     // Blocking decompression can keep running after its async wrapper is aborted.
     // Drain the bounded prefetch queue before clearing the cache or returning.
     for handle in pending_decompressions {
-        if let Ok(Ok(prefetched)) = handle.await {
-            if let Err(error) = cleanup_decompressed_files(&prefetched.decompressed_files) {
-                eprintln!("Failed to clean up prefetched demos: {error}");
-            }
-        }
+        let _ = handle.await;
     }
     interface::demo_cache::clear_cache();
 
@@ -1391,19 +1395,4 @@ mod input_kind_tests {
         assert!(!InputKind::Archives.accepts(Path::new("match_r10.dem")));
         assert!(InputKind::Archives.accepts(Path::new("match.dem.zst")));
     }
-}
-
-fn cleanup_decompressed_files(decompressed_files: &HashMap<PathBuf, PathBuf>) -> Result<()> {
-    for (decompressed_path, _) in decompressed_files {
-        if decompressed_path.exists() {
-            if let Err(e) = fs::remove_file(decompressed_path) {
-                eprintln!(
-                    "Warning: Failed to clean up {}: {}",
-                    decompressed_path.display(),
-                    e
-                );
-            }
-        }
-    }
-    Ok(())
 }

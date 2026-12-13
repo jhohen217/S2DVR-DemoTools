@@ -114,54 +114,14 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-fn is_compressed(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("gz") | Some("zst")
-    )
-}
-
-/// Read RFC 8878 zstd frame content size from the first 18 bytes when available.
+/// Only the first frame may advertise a size. Unknown or incomplete headers
+/// fall back to the batch planner's expansion estimate.
 fn read_zstd_decompressed_size(path: &Path) -> Option<u64> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
     let mut header = [0u8; 18];
     let n = file.read(&mut header).ok()?;
-    if n < 6 || header[..4] != [0x28, 0xB5, 0x2F, 0xFD] {
-        return None;
-    }
-    let fhd = header[4];
-    let fcs_flag = (fhd >> 6) & 0b11;
-    let single_segment = (fhd & 0b0010_0000) != 0;
-    let did_flag = fhd & 0b11;
-    let did_len = match did_flag {
-        0 => 0usize,
-        1 => 1,
-        2 => 2,
-        _ => 4,
-    };
-    let fcs_len = match (fcs_flag, single_segment) {
-        (0, true) => 1usize,
-        (0, false) => 0,
-        (1, _) => 2,
-        (2, _) => 4,
-        _ => 8,
-    };
-    if fcs_len == 0 {
-        return None;
-    }
-    let fcs_offset = 5 + usize::from(!single_segment) + did_len;
-    if n < fcs_offset + fcs_len {
-        return None;
-    }
-    let slice = &header[fcs_offset..fcs_offset + fcs_len];
-    let size = match fcs_len {
-        1 => u64::from(slice[0]),
-        2 => u64::from(u16::from_le_bytes([slice[0], slice[1]])) + 256,
-        4 => u64::from(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])),
-        _ => u64::from_le_bytes(slice.try_into().ok()?),
-    };
-    Some(size)
+    zstd::zstd_safe::get_frame_content_size(&header[..n]).ok().flatten()
 }
 
 /// Estimated peak memory for one in-flight demo, from its on-disk size.
@@ -172,11 +132,12 @@ pub fn estimate_demo_bytes(path: impl AsRef<Path>) -> Option<u64> {
 fn estimate_demo_bytes_for_workload(path: &Path, process_replays: bool) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
     let on_disk = meta.len() as f64;
-    let decompressed = match path.extension().and_then(|e| e.to_str()) {
-        Some("zst") => read_zstd_decompressed_size(path)
+    use parser::compression::Compression;
+    let decompressed = match Compression::from_path(path) {
+        Some(Compression::Zstd) => read_zstd_decompressed_size(path)
             .map(|n| n as f64)
             .unwrap_or(on_disk * ZST_FALLBACK_EXPANSION),
-        _ if is_compressed(path) => on_disk * COMPRESSED_EXPANSION,
+        Some(Compression::Gzip) => on_disk * COMPRESSED_EXPANSION,
         _ => on_disk,
     };
     // Discovery retains entity/dataframe state; replay mode also retains all-player tick
@@ -501,11 +462,10 @@ mod tests {
     #[test]
     fn replay_workload_does_not_admit_sixteen_small_tournament_demos() {
         let dir = tempfile::tempdir().unwrap();
-        let entries: Vec<_> = (0..31).map(|i| {
-            let path = dir.path().join(format!("match{i}.dem"));
-            std::fs::File::create(&path).unwrap().set_len(300 * MB).unwrap();
-            path
-        }).collect();
+        // The planner reads metadata per entry. Reuse one file to avoid reserving 9 GiB on Windows.
+        let path = dir.path().join("match.dem");
+        std::fs::File::create(&path).unwrap().set_len(300 * MB).unwrap();
+        let entries = vec![path; 31];
         let plan = build_batch_plan_for_workload(entries, 16, Some(0), Some(36 * GB), true);
         assert!(plan.batches.iter().all(|batch| batch.len() <= 4));
         assert_eq!(plan.batches.iter().map(Vec::len).sum::<usize>(), 31);

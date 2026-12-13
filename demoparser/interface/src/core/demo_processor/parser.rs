@@ -86,13 +86,13 @@ impl DemoProcessor {
         // where Rayon runs demos concurrently and every mapping stayed resident until exit.
         let cached_demo: Arc<Vec<u8>>;
         let mapped_demo: memmap2::Mmap;
-        let demo_data: &[u8] = if Self::is_compressed(demo_path) {
+        let demo_data: &[u8] = if parser::compression::Compression::from_path(std::path::Path::new(demo_path)).is_some() {
             // Try to get from cache first
             if let Some(cached) = crate::demo_cache::get_cached_demo(demo_path) {
                 cached_demo = cached;
                 &cached_demo
             } else {
-                let demo_bytes = Self::decompress_to_memory(demo_path)?;
+                let demo_bytes = parser::compression::read_compressed_demo(std::path::Path::new(demo_path))?;
 
                 // Cache the decompressed data
                 cached_demo = crate::demo_cache::cache_demo(demo_path.to_string(), demo_bytes);
@@ -385,38 +385,6 @@ impl DemoProcessor {
     /// Get the game start offset
     pub fn get_game_start_offset(&self) -> f32 {
         self.game_start_offset
-    }
-
-    /// Check if a file is compressed based on its extension
-    fn is_compressed(path: &str) -> bool {
-        path.ends_with(".gz") || path.ends_with(".zst")
-    }
-
-    /// Decompress a file directly to memory
-    fn decompress_to_memory(path: &str) -> io::Result<Vec<u8>> {
-        use std::fs::File;
-        use std::io::Read;
-
-        if path.ends_with(".gz") {
-            use flate2::read::GzDecoder;
-            let file = File::open(path)?;
-            let mut decoder = GzDecoder::new(file);
-            let mut buffer = Vec::new();
-            decoder.read_to_end(&mut buffer)?;
-            Ok(buffer)
-        } else if path.ends_with(".zst") {
-            use zstd::stream::Decoder;
-            let file = File::open(path)?;
-            let mut decoder = Decoder::new(file)?;
-            let mut buffer = Vec::new();
-            decoder.read_to_end(&mut buffer)?;
-            Ok(buffer)
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Unsupported compressed format: {}", path),
-            ))
-        }
     }
 }
 

@@ -24,6 +24,12 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 
 The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. Round discovery and parser checks skip the compressed contents of animation headers and animation data. They cannot detect corruption confined to those payloads. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
+## Compressed recordings
+
+Standard conversion, verification and trimming accept .dem.gz and .dem.zst files directly. For example, running `s2dvr-upgrade.exe match.dem.gz --verify` writes `match_upgraded.dem` without extracting a sibling `match.dem`. Conversion always writes an uncompressed recording. A folder containing multiple inputs with the same output name needs separate conversion runs or distinct output paths.
+
+The parser reads all gzip members and Zstandard frames. With `ram_unzip = false`, each archive gets a private temporary directory under `unzip_dir` or beside the archive. The parser removes its temporary files when the batch ends, including failed extractions. Standalone disk extraction refuses to replace an existing file. The parser exits with an error when every attempted demo fails. For mixed batches, check the reported failure count.
+
 ## Switch weapons in a replay
 
 Use `weapon-switch` to draw a different item from a player's recorded inventory for a section of first-person playback. Both `s2dvr-writer` and `s2dvr-parser` accept the command. Start with the pawn ID, then list available replacements at the desired demo tick. Entity IDs and ticks are specific to the file being edited.
@@ -107,6 +113,7 @@ To compare catalog writes and replay generation with an earlier parser, install 
 
 ```powershell
 python scripts/verify-storage.py .\clips --baseline C:\previous\s2dvr-parser.exe
+python scripts/verify-storage.py .\highlight.dem --baseline C:\previous\s2dvr-parser.exe --check-archive
 ```
 
 The Windows build with `-Test` runs parser tests that need no recording. Three additional suites in `src/parser` use a local `test_demo.dem` fixture with SHA-256 `84a1a4191302bdd2a3bbb5a727842093744b1fb1a228aeec630369e44b622cb2`. Run `cargo test --locked --lib` from that directory with the fixture present. The recording is excluded from releases.

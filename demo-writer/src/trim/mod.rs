@@ -15,7 +15,7 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use parser::compression::Compression;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -64,41 +64,17 @@ impl DemoData {
     }
 }
 
-/// Read in large contiguous chunks even when several archives share a disk. The
-/// first frame size is only an allocation hint, never a bound on stream length.
+/// Read every zstd frame, including concatenated frames.
 pub fn read_zstd_demo(file: File) -> std::io::Result<Vec<u8>> {
-    let mut reader = BufReader::with_capacity(4 * 1024 * 1024, file);
-    let mut bytes = Vec::new();
-    if let Ok(Some(size)) = zstd::zstd_safe::get_frame_content_size(reader.fill_buf()?) {
-        // Bound speculative allocation for untrusted headers. Leave room for
-        // read_to_end's EOF probe without growing a full demo-sized buffer.
-        let hint = size.min(512 * 1024 * 1024) as usize;
-        let _ = bytes.try_reserve_exact(hint + 1);
-    }
-    zstd::stream::Decoder::with_buffer(reader)?.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Compression::Zstd.read(file)
 }
 
 pub fn map_demo(path: &Path) -> Result<DemoData> {
-    let lower = path.to_string_lossy().to_ascii_lowercase();
-    if lower.ends_with(".dem.gz") || lower.ends_with(".gz") {
-        let file =
-            File::open(path).with_context(|| format!("could not open {}", path.display()))?;
-        let mut decoder = flate2::read::GzDecoder::new(file);
-        let mut bytes = Vec::new();
-        decoder
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("could not decompress {}", path.display()))?;
-        return Ok(DemoData::Decompressed(bytes));
-    }
-    if lower.ends_with(".dem.zst") || lower.ends_with(".zst") {
-        let file =
-            File::open(path).with_context(|| format!("could not open {}", path.display()))?;
-        let bytes = read_zstd_demo(file)
-            .with_context(|| format!("could not decompress {}", path.display()))?;
-        return Ok(DemoData::Decompressed(bytes));
-    }
     let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    if let Some(format) = Compression::from_path(path) {
+        return format.read(file).map(DemoData::Decompressed)
+            .with_context(|| format!("could not decompress {}", path.display()));
+    }
     // SAFETY: the demo is read-only for the lifetime of the process; we never write to it.
     unsafe { Mmap::map(&file) }
         .map(DemoData::Mapped)

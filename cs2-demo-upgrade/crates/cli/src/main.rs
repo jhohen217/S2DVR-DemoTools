@@ -47,7 +47,7 @@ struct Cli {
 	#[command(subcommand)]
 	command: Option<Command>,
 
-	/// Demo file(s) or folder(s) containing demos
+	/// Demo files or folders containing .dem, .dem.gz or .dem.zst recordings
 	#[arg(value_name = "DEMO_OR_DIR")]
 	inputs: Vec<PathBuf>,
 
@@ -182,7 +182,7 @@ enum Command {
 }
 
 fn run_verify(path: &Path, map_compat: bool, game_dir: Option<&Path>) -> Result<()> {
-	let map = map_file(path)?;
+	let map = demo_writer::map_demo(path)?;
 	let demo = Demo::parse(&map).with_context(|| format!("parse {}", path.display()))?;
 	let report = if map_compat {
 		let (patch, protocol) = map_version::playback_pair(path, game_dir)?;
@@ -300,7 +300,8 @@ fn convert_demo(
 	options: ConvertOptions,
 	on_progress: &mut (dyn FnMut(Progress) + Send),
 ) -> Result<ConvertedDemo> {
-	let map = map_file(input_path)?;
+	anyhow::ensure!(!io_ops::is_archive(out_path), "conversion writes uncompressed .dem files");
+	let map = demo_writer::map_demo(input_path)?;
 	let demo = Demo::parse(&map).with_context(|| format!("parse {}", input_path.display()))?;
 
 	let patch = demo::patch_version(&demo)?;
@@ -743,7 +744,12 @@ fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
 	if options.threads > 1 {
 		jobs.sort_by_cached_key(|job| std::cmp::Reverse(std::fs::metadata(&job.input).map_or(u64::MAX, |m| m.len())));
 	}
-	let largest = std::fs::metadata(&jobs[0].input).map_or(u64::MAX, |m| m.len());
+	// Compressed size cannot prove that all jobs fit the small-clip pool.
+	let largest = if jobs.iter().any(|job| io_ops::is_archive(&job.input)) {
+		u64::MAX
+	} else {
+		std::fs::metadata(&jobs[0].input).map_or(u64::MAX, |m| m.len())
+	};
 	let (batch_workers, threads_per_job) = batch_layout(options.threads, jobs.len(), largest);
 	let options = options.with_threads(threads_per_job);
 	let batch_start = Instant::now();

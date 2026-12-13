@@ -21,7 +21,6 @@ csgoproto = { path = "../src/csgoproto" }
 prost = "0.13.3"
 snap = "1.1.0"
 memmap2 = "0.9.4"
-flate2 = "1.0"
 zstd = "0.13"
 ahash = "0.8.3"
 clap = { version = "4.5", features = ["derive"] }

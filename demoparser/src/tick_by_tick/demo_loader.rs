@@ -4,7 +4,7 @@
 //! for efficient parsing operations. Supports compressed formats (.gz, .zst).
 
 use anyhow::{anyhow, Result};
-use flate2::read::GzDecoder;
+use parser::compression::{read_compressed_demo, Compression};
 use memmap2::{Mmap, MmapOptions};
 use std::fs::File;
 use std::io;
@@ -44,7 +44,7 @@ impl From<io::Error> for DemoLoadError {
 /// ~400 MB demo per load. Holding the `Arc` shares the one allocation instead.
 enum DemoBacking {
     /// Memory-mapped file. The `File` is retained so the handle outlives the mapping.
-    Mapped { _file: File, mmap: Mmap },
+    Mapped { mmap: Mmap, _file: File, _temp: Option<tempfile::TempPath> },
     /// Bytes shared with the decompressed-demo cache.
     Shared(Arc<Vec<u8>>),
 }
@@ -64,23 +64,7 @@ impl DemoBacking {
 /// so nothing needs to be leaked or copied to satisfy a lifetime.
 pub struct DemoFile {
     backing: DemoBacking,
-    pub temp_path: Option<PathBuf>, // Track temporary files for cleanup
-}
-
-impl Drop for DemoFile {
-    fn drop(&mut self) {
-        // Clean up temporary files if they exist
-        if let Some(temp_path) = &self.temp_path {
-            if temp_path.exists() {
-                if let Err(e) = std::fs::remove_file(temp_path) {
-                    eprintln!(
-                        "Warning: Failed to clean up temporary file {:?}: {}",
-                        temp_path, e
-                    );
-                }
-            }
-        }
-    }
+    pub temp_path: Option<PathBuf>, // Informational only. The backing owns cleanup.
 }
 
 impl DemoFile {
@@ -131,59 +115,32 @@ impl DemoFile {
         let path = Path::new(demo_path);
 
         // Check if this is a compressed file that should be extracted
-        if is_compressed_file(path) {
-            // RAM mode: decompress directly to memory (no temp files)
-            if unzip_dir.is_none() {
-                // Try to get from cache first
-                let path_str = path.to_string_lossy().to_string();
-                if let Some(cached) = interface::demo_cache::get_cached_demo(&path_str) {
-                    // Share the cache's allocation rather than copying it.
-                    return Ok(DemoFile::from_shared(cached));
-                }
-
-                let buffer = extract_to_memory(path).map_err(|e| {
-                    DemoLoadError::FileError(io::Error::new(io::ErrorKind::Other, e))
-                })?;
-
-                // cache_demo takes ownership and hands back the shared handle, so the
-                // buffer moves in and is never duplicated.
-                let shared = interface::demo_cache::cache_demo(path_str, buffer);
-
-                return Ok(DemoFile::from_shared(shared));
+        let (file, temp) = if Compression::from_path(path).is_some() {
+            if let Some(dir) = unzip_dir {
+                std::fs::create_dir_all(dir)?;
+                let temp = crate::decompression::extract_temp(path, dir)
+                    .map_err(io::Error::other)?;
+                let (file, guard) = temp.into_parts();
+                (file, Some(guard))
             } else {
-                // Disk mode: decompress to temp file
-                println!("Detected compressed file, extracting...");
-                let extracted_path = extract_compressed_demo(path, unzip_dir).map_err(|e| {
-                    DemoLoadError::FileError(io::Error::new(io::ErrorKind::Other, e))
-                })?;
-
-                let file = File::open(&extracted_path).map_err(DemoLoadError::FileError)?;
-
-                let mmap = unsafe {
-                    MmapOptions::new()
-                        .map(&file)
-                        .map_err(DemoLoadError::MapError)?
-                };
-
-                return Ok(DemoFile {
-                    backing: DemoBacking::Mapped { _file: file, mmap },
-                    temp_path: Some(extracted_path),
-                });
+                if let Some(cached) = interface::demo_cache::get_cached_demo(demo_path) {
+                    return Ok(Self::from_shared(cached));
+                }
+                let bytes = read_compressed_demo(path)?;
+                if bytes.len() < 1024 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "decompressed demo too small").into());
+                }
+                let shared = interface::demo_cache::cache_demo(demo_path.to_owned(), bytes);
+                return Ok(Self::from_shared(shared));
             }
-        }
-
-        // Uncompressed file: use memory mapping
-        let file = File::open(path).map_err(DemoLoadError::FileError)?;
-
-        let mmap = unsafe {
-            MmapOptions::new()
-                .map(&file)
-                .map_err(DemoLoadError::MapError)?
+        } else {
+            (File::open(path)?, None)
         };
-
-        Ok(DemoFile {
-            backing: DemoBacking::Mapped { _file: file, mmap },
-            temp_path: None,
+        // The mapping drops before the file and its optional cleanup guard.
+        let mmap = unsafe { MmapOptions::new().map(&file).map_err(DemoLoadError::MapError)? };
+        Ok(Self {
+            temp_path: temp.as_ref().map(|p| p.to_path_buf()),
+            backing: DemoBacking::Mapped { mmap, _file: file, _temp: temp },
         })
     }
 
@@ -233,121 +190,6 @@ impl DemoFile {
     }
 }
 
-/// Check if a file is compressed based on its extension
-fn is_compressed_file(path: &Path) -> bool {
-    if let Some(ext) = path.extension() {
-        matches!(ext.to_str(), Some("gz") | Some("zst"))
-    } else {
-        false
-    }
-}
-
-/// Extract a compressed demo file to a temporary location
-fn extract_compressed_demo(compressed_path: &Path, unzip_dir: Option<&Path>) -> Result<PathBuf> {
-    let file_name = compressed_path
-        .file_stem()
-        .ok_or_else(|| anyhow!("Invalid file name"))?
-        .to_str()
-        .ok_or_else(|| anyhow!("Invalid UTF-8 in file name"))?;
-
-    // Determine output directory: user provided > system temp
-    let output_dir = if let Some(dir) = unzip_dir {
-        if !dir.exists() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        dir.to_path_buf()
-    } else {
-        std::env::temp_dir()
-    };
-
-    // Create a temporary filename with .dem extension
-    // If using scratch dir, we might want to avoid random IDs to reuse if needed,
-    // but for safety/concurrency we keep unique names or use original name?
-    // The original logic used process_id. We'll keep that to avoid collisions.
-    let temp_path = output_dir.join(format!("{}_{}.dem", file_name, std::process::id()));
-
-    let extension = compressed_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .ok_or_else(|| anyhow!("Invalid file extension"))?;
-
-    match extension {
-        "gz" => extract_gzip(compressed_path, &temp_path)?,
-        "zst" => extract_zstd(compressed_path, &temp_path)?,
-        _ => return Err(anyhow!("Unsupported compression format: {}", extension)),
-    }
-
-    println!("Extracted compressed demo to: {:?}", temp_path);
-    Ok(temp_path)
-}
-
-/// Extract a compressed file directly to memory (RAM mode)
-fn extract_to_memory(compressed_path: &Path) -> Result<Vec<u8>> {
-    let extension = compressed_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .ok_or_else(|| anyhow!("Invalid file extension"))?;
-
-    let compressed_size = std::fs::metadata(compressed_path)?.len();
-    log::debug!(
-        "Decompressing {} (compressed size: {} bytes)",
-        compressed_path.display(),
-        compressed_size
-    );
-
-    match extension {
-        "gz" => {
-            let input_file = File::open(compressed_path)?;
-            let mut decoder = GzDecoder::new(input_file);
-            let mut buffer = Vec::new();
-            let bytes_read = io::Read::read_to_end(&mut decoder, &mut buffer)?;
-            log::debug!("Decompressed {} bytes from .gz file", bytes_read);
-            if buffer.len() < 1024 {
-                return Err(anyhow!(
-                    "Decompressed buffer suspiciously small: {} bytes",
-                    buffer.len()
-                ));
-            }
-            Ok(buffer)
-        }
-        "zst" => {
-            let input_file = File::open(compressed_path)?;
-            let mut decoder = zstd::Decoder::new(input_file)?;
-            let mut buffer = Vec::new();
-            let bytes_read = io::Read::read_to_end(&mut decoder, &mut buffer)?;
-            log::debug!("Decompressed {} bytes from .zst file", bytes_read);
-            if buffer.len() < 1024 {
-                return Err(anyhow!(
-                    "Decompressed buffer suspiciously small: {} bytes",
-                    buffer.len()
-                ));
-            }
-            Ok(buffer)
-        }
-        _ => Err(anyhow!("Unsupported compression format: {}", extension)),
-    }
-}
-
-/// Extract a gzip compressed file
-fn extract_gzip(input_path: &Path, output_path: &Path) -> Result<()> {
-    let input_file = File::open(input_path)?;
-    let mut decoder = GzDecoder::new(input_file);
-    let mut output_file = File::create(output_path)?;
-
-    io::copy(&mut decoder, &mut output_file)?;
-    Ok(())
-}
-
-/// Extract a zstd compressed file
-fn extract_zstd(input_path: &Path, output_path: &Path) -> Result<()> {
-    let input_file = File::open(input_path)?;
-    let mut decoder = zstd::Decoder::new(input_file)?;
-    let mut output_file = File::create(output_path)?;
-
-    io::copy(&mut decoder, &mut output_file)?;
-    Ok(())
-}
-
 /// Load and validate a demo file
 ///
 /// Convenience function that loads a demo file and performs basic validation.
@@ -389,33 +231,10 @@ pub fn load_and_validate_demo(
 pub fn resolve_demo_path(demo_path: &str, unzip_dir: Option<&Path>) -> Result<String> {
     let path = Path::new(demo_path);
 
-    // 1. Check unzip_dir for already decomprssed file
-    if let Some(dir) = unzip_dir {
-        if let Some(_file_name) = path.file_stem() {
-            // If demo_path is "foo.dem.gz", stem is "foo.dem"
-            // If demo_path is "foo.dem", stem is "foo"
-            // We want "foo.dem"
-            let name_str = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-
-            // Check if input path is compressed
-            if name_str.ends_with(".gz") || name_str.ends_with(".zst") {
-                // Try to see if the stem exists in unzip_dir
-                // e.g. foo.dem.gz -> foo.dem
-                // This doesn't handle .dem perfectly if stem strips .dem
-                // Path::new("foo.dem.gz").file_stem() -> "foo.dem"
-                // Path::new("foo.dem").file_stem() -> "foo"
-
-                let decompressed_name = if let Some(stem) = path.file_stem() {
-                    PathBuf::from(stem)
-                } else {
-                    PathBuf::from(path)
-                };
-
-                let candidate = dir.join(&decompressed_name);
-                if candidate.exists() {
-                    return Ok(candidate.to_string_lossy().to_string());
-                }
-            }
+    if let (Some(dir), Some(_), Some(stem)) = (unzip_dir, Compression::from_path(path), path.file_stem()) {
+        let candidate = dir.join(stem);
+        if candidate.is_file() {
+            return Ok(candidate.to_string_lossy().into_owned());
         }
     }
 

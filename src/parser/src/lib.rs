@@ -1,3 +1,4 @@
+pub mod compression;
 #[cfg(test)]
 pub mod e2e_test;
 mod entity_handle;

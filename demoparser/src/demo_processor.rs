@@ -108,6 +108,11 @@ pub fn process_single_demo_file_no_masters(
     // Update collections with col_total and override folder name if forced
     for col in &mut collections {
         col.col_total = col_total;
+        // Disk extraction is temporary. Selection, replay and DuckDB must
+        // retain the input path after that scratch directory is dropped.
+        if let Some(source) = &original_file_path {
+            col.demo_path = source.to_string_lossy().into_owned();
+        }
         if let Some(ref folder_name) = forced_folder_name {
             col.folder = folder_name.clone();
         }

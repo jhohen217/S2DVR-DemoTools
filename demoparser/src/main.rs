@@ -168,11 +168,10 @@ async fn main() -> Result<()> {
     let progress_bar = Arc::new(Mutex::new(None::<ProgressBar>));
     let pb_clone = progress_bar.clone();
 
-    // Stats tracking for final print
-    let stats = Arc::new(Mutex::new(HashMap::new()));
-
-    let stats_clone = stats.clone();
-
+    // A batch with only failures must fail the CLI, including in JSON mode.
+    // Skipped inputs alone and partially successful batches keep their existing status.
+    let all_failed = Arc::new(AtomicBool::new(false));
+    let record_failure = all_failed.clone();
     let cancel = Arc::new(AtomicBool::new(false));
     let signal_cancel = cancel.clone();
     let signal_handler = tokio::spawn(async move {
@@ -184,21 +183,11 @@ async fn main() -> Result<()> {
         input_paths,
         config.clone(),
         move |event| {
+            if let ProgressEvent::Finished { total_successful, total_failed, .. } = &event {
+                record_failure.store(*total_successful == 0 && *total_failed > 0, Ordering::Relaxed);
+            }
             if ndjson {
                 progress_json::emit(&event);
-
-                // The summary printed after parsing reads these, so they are still recorded.
-                if let ProgressEvent::Finished {
-                    total_successful,
-                    total_failed,
-                    ..
-                } = &event
-                {
-                    let mut s = stats_clone.lock().unwrap();
-                    s.insert("successful", *total_successful);
-                    s.insert("failed", *total_failed);
-                }
-
                 return;
             }
 
@@ -267,10 +256,6 @@ async fn main() -> Result<()> {
                     println!("Total processing time: {:.2}s", elapsed);
                     println!("Demos processed successfully: {}", total_successful);
                     println!("Demos failed: {}", total_failed);
-                    
-                    let mut s = stats_clone.lock().unwrap();
-                    s.insert("successful", total_successful);
-                    s.insert("failed", total_failed);
                 },
                 // Ignore granular events for CLI (or could implement detailed progress bars but simplified for now)
                 ProgressEvent::UnzippedFile { .. } | 
@@ -339,6 +324,7 @@ async fn main() -> Result<()> {
         let _ = std::io::stdin().read_line(&mut input);
     }
 
+    anyhow::ensure!(!all_failed.load(Ordering::Relaxed), "All attempted demos failed");
     Ok(())
 }
 

@@ -73,6 +73,11 @@ pub fn find_demo_files_with_catalog(
     find_demo_files_excluding(input_paths, &derived)
 }
 
+fn is_demo_input(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dem"))
+        || parser::compression::Compression::from_path(path).is_some()
+}
+
 fn find_demo_files_excluding(
     input_paths: &[PathBuf],
     derived: &HashSet<String>,
@@ -89,12 +94,7 @@ fn find_demo_files_excluding(
             let dir_entries = fs::read_dir(path)?
                 .filter_map(|entry| entry.ok())
                 .map(|entry| entry.path())
-                .filter(|p| {
-                    matches!(
-                        p.extension().and_then(|s| s.to_str()),
-                        Some("dem") | Some("gz") | Some("zst")
-                    )
-                })
+                .filter(|p| is_demo_input(p) && p.is_file())
                 // Round clips live beside their source by design. A matching DemoWriter report
                 // is authoritative provenance that this is derived output, not a new source demo.
                 // Explicitly passing the clip path still parses it when that is genuinely wanted.
@@ -105,10 +105,7 @@ fn find_demo_files_excluding(
                 });
             entries.extend(dir_entries);
         } else if path.is_file() {
-            if matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("dem") | Some("gz") | Some("zst")
-            ) {
+            if is_demo_input(path) {
                 entries.push(path.to_path_buf());
             } else {
                 eprintln!(
