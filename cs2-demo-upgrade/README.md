@@ -49,7 +49,7 @@ The demo header stores this history in length-delimited field 51005 as `S2EH`, b
 
 ### Selective undo and redo
 
-Starting in v1.9.0, `history` gives each creative edit a one-based `id` within the file's history. Processing records do not use IDs. IDs stay in order while toggling. `stack_depth` counts all entries after the most recent permanent boundary, `undo_steps` counts the active ones, and `redo_id` is the most recently disabled entry in that range. A non-null `disabled_at` is the order in which the edit was disabled.
+Starting in v1.9.0, `history` gives each creative edit a one-based `id` within the file's history. Processing records do not use IDs. IDs stay in order while toggling. `stack_depth` counts all entries after the most recent permanent boundary, `undo_steps` counts the active ones, and `redo_id` is the most recently disabled entry in that range excluding automatically disabled dependents. A non-null `disabled_at` is the order in which the edit was disabled.
 
 For example, if edit 1 is a light followed by a switch and an inspection, turn off the light and keep the later actions.
 
@@ -68,9 +68,22 @@ s2dvr-writer enable off.dem --edit 1 -o on.dem
 
 Selective undo is equivalent to disabling the selected entry. It retains the information needed to enable it later. The original v1.8.0 `undo` and `undo --all` commands still restore exact earlier file bytes. A restored file cannot include a redo record for a future change. Use selective undo if you intend to redo.
 
-The writer verifies each reverse patch back to the selected step and rebuilds subsequent edits in their original order. It can recover recipes from v1.8.0 undo data. Light settings come from the recorded checkpoint. A donor file is unnecessary. Map swaps, switches and inspections are re-evaluated. A changed inspection target or incompatible timing stops replay. If an inspection depends on a switch, disable the inspection first and restore the switch first. The error names the conflicting edit. No file is published on failure.
+### Handling dependent edits
 
-Low-level entity edits and suppressions reuse changed frames only when the underlying frames still match. Overlaps, unsupported frame insertions or removals, and large frame changes may prevent a toggle. The limit is 16 MiB of replacement frames per edit and 64 MiB across the replayed range. Disabled light and packet recipes are compressed in FileInfo field 51007. Finalization removes those recipes and the reverse patches. Only enabled operations affect the edited and synthetic gameplay flags. Replaying with a newer writer can change metadata and encoding.
+Version 1.10.0 adds `--mode` to selective undo, disable, enable and redo. The writer recognizes inspections that start on a switched item during the switch interval on the same player. It checks every reverse patch and rebuilds the affected edits in order. It can also recover edits from v1.8.0 files with undo data. Lights use their recorded checkpoint and need no donor file.
+
+- **Cascade** (default) switches dependent inspections off with their switch. Enabling the switch restores those inspections. Manually disabled edits stay off. Disable an automatically disabled inspection again to keep it off independently. Enabling an inspection can restore its prerequisites.
+- **Strict** stops if the requested change would invalidate a later inspection. Disable that inspection first, then disable its switch.
+- **Adaptive** tries to keep an inspection active on the same player. It prefers the original item, then the nearest verified idle interval within 64 ticks. The active item can change. If the full requested duration cannot fit, Cascade applies. Restoring the switch returns the inspection to its original schedule.
+
+```powershell
+s2dvr-writer disable edited.dem --edit 1 --mode strict -o checked.dem
+s2dvr-writer disable edited.dem --edit 1 --mode adaptive -o adapted.dem
+```
+
+The result lists `affected` and `adapted` IDs. History records an automatic disable in `blocked_by`. Adapted inspections retain `details.authored_windows` and `details.adapted_for` alongside their current windows. A conflict stops the operation before publishing a file.
+
+Independent scalar writes in the same packet can replay separately when the writer can reconstruct the original gameplay bytes exactly and verify entity identity, field path and prior value. This covers up to 256 ordinary scalar writes across eight entities spanning at most 2,048 ticks each. Creation, unsupported values and ambiguous edits use the existing frame checks. Same-field conflicts can still block a toggle. Other low-level edits and suppressions replay only on matching frames. Overlaps, unsupported frame insertions or removals, and large frame changes may prevent a toggle. The limit is 16 MiB of replacement frames per edit and 64 MiB across the replayed range. Disabled light, field and packet recipes are compressed in FileInfo field 51007. Finalization removes those recipes and the reverse patches. Only enabled operations affect the edited and synthetic gameplay flags. Replaying with a newer writer can change metadata and encoding.
 
 ### Restore the previous file or finalize a copy
 

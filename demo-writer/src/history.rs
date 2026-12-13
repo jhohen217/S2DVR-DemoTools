@@ -27,6 +27,8 @@ pub struct Edit {
     pub id: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_at: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<usize>,
 }
 
 fn creative(operation: &str) -> bool {
@@ -49,7 +51,7 @@ impl History {
     pub fn redo_id(&self) -> Option<usize> {
         self.stack()
             .iter()
-            .filter(|e| e.disabled_at.is_some())
+            .filter(|e| e.disabled_at.is_some() && e.blocked_by.is_none())
             .max_by_key(|e| e.disabled_at)?
             .id
     }
@@ -99,10 +101,27 @@ pub fn read(header: &[u8]) -> Result<Option<History>> {
         if creative(&edit.operation) {
             id += 1;
             ensure!(*edit.id.get_or_insert(id) == id, "invalid edit ID");
+            if let Some(parent) = edit.blocked_by {
+                ensure!(
+                    parent > 0 && parent < id && edit.disabled_at.is_some(),
+                    "invalid dependency link"
+                );
+            }
         } else {
             ensure!(
-                edit.id.is_none() && edit.disabled_at.is_none(),
+                edit.id.is_none() && edit.disabled_at.is_none() && edit.blocked_by.is_none(),
                 "invalid processing record"
+            );
+        }
+    }
+    for edit in history.stack() {
+        if let Some(parent) = edit.blocked_by {
+            ensure!(
+                history
+                    .stack()
+                    .iter()
+                    .any(|p| p.id == Some(parent) && p.disabled_at.is_some()),
+                "missing inactive prerequisite"
             );
         }
     }
@@ -129,7 +148,7 @@ fn append_state(
     operation: &str,
     details: Value,
     sha: &str,
-    disabled_at: Option<usize>,
+    disabled: Option<(usize, Option<usize>)>,
 ) -> Result<Vec<u8>> {
     let prior = read(header)?;
     let replace = prior.is_some();
@@ -149,7 +168,8 @@ fn append_state(
     history.edits.push(Edit {
         reversible,
         id: reversible.then(|| history.edits.iter().filter(|e| e.id.is_some()).count() + 1),
-        disabled_at,
+        disabled_at: disabled.map(|s| s.0),
+        blocked_by: disabled.and_then(|s| s.1),
         operation: operation.into(),
         version: include_str!("../../VERSION").trim().into(),
         input_sha256: sha.to_owned(),
@@ -184,7 +204,7 @@ pub(crate) fn record_state(
     mut output: Vec<u8>,
     operation: &str,
     details: Value,
-    disabled_at: Option<usize>,
+    disabled: Option<(usize, Option<usize>)>,
 ) -> Result<Vec<u8>> {
     let prior = first_file_header_payload(source)?;
     let old = first_file_header_payload(&output)?;
@@ -198,7 +218,7 @@ pub(crate) fn record_state(
         operation,
         details,
         &sha256_upper(source),
-        disabled_at,
+        disabled,
     )?;
     let frames = demo_frames(&output)?;
     let mut headers = frames.iter().filter(|f| f.kind() == 1);

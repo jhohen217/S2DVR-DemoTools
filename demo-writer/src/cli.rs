@@ -25,6 +25,10 @@ mod light_cli;
 #[derive(ClapParser)]
 #[command(name = "s2dvr-writer", version, about, long_about = None)]
 struct Cli {
+    /// How selective edits handle dependencies. Adaptive may move an inspection
+    /// up to 64 ticks or use the newly active item on the same pawn.
+    #[arg(long, global = true, value_enum, default_value = "cascade")]
+    mode: crate::stack::Mode,
     #[command(subcommand)]
     command: Command,
 }
@@ -3121,11 +3125,11 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
         | Command::Enable { demo, edit, output } => {
             let data = map_demo(demo)?;
             let enabled = matches!(cli.command, Command::Enable {..});
-            edit_new_demo(Some(output), || crate::stack::toggle(&data, Some(*edit), enabled))
+            edit_new_demo(Some(output), || crate::stack::toggle(&data, Some(*edit), enabled, cli.mode))
         }
         Command::Redo { demo, output } => {
             let data = map_demo(demo)?;
-            edit_new_demo(Some(output), || crate::stack::toggle(&data, None, true))
+            edit_new_demo(Some(output), || crate::stack::toggle(&data, None, true, cli.mode))
         }
         Command::Undo { demo, all, output, edit:None } => {
             let data = map_demo(demo)?;

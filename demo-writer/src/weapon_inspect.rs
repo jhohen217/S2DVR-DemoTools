@@ -450,6 +450,138 @@ fn accelerate(
     Ok(())
 }
 
+fn frame_settings(details: &serde_json::Value) -> Result<Option<FrameWindow>> {
+    details["frames"]
+        .as_str()
+        .map(|bounds| -> Result<_> {
+            FrameWindow::parse(
+                bounds,
+                serde_json::from_value(details["fps"].clone())?,
+                serde_json::from_value(details["lead_in_ticks"].clone())?,
+            )
+        })
+        .transpose()
+}
+
+/// Keep the same pawn and requested duration. Search only verified idle
+/// windows within a second. Preserve the original schedule for parent redo.
+pub(crate) fn adapt(
+    demo: &[u8],
+    details: &serde_json::Value,
+    parent: usize,
+) -> Result<Option<Vec<u8>>> {
+    let pawn: i32 = serde_json::from_value(details["pawn"].clone())?;
+    let original = details["windows"]
+        .as_array()
+        .context("missing inspect windows")?;
+    ensure!(
+        !original.is_empty() && original.len() <= 256,
+        "invalid inspect window count"
+    );
+    let source = scan(demo, pawn, FIELDS)?;
+    let frames = frame_settings(details)?;
+    let lead = frames.as_ref().map_or(0, |f| f.lead);
+    let duration = match &frames {
+        Some(f) => f
+            .lead
+            .checked_add(f.visible)
+            .context("inspect duration overflow")?,
+        None => serde_json::from_value(details["duration_ticks"].clone())?,
+    };
+    ensure!(duration > 0, "invalid inspection duration");
+    let mut ticks = Vec::new();
+    let mut previous_end = None;
+    for row in original {
+        let start: i32 = serde_json::from_value(row["start"].clone())?;
+        let entity: i32 = serde_json::from_value(row["weapon_entity"].clone())?;
+        let mut best = None;
+        for offset in -64..=64i32 {
+            let Some(candidate) = start.checked_add(offset) else {
+                continue;
+            };
+            if candidate < 0 || previous_end.is_some_and(|end| candidate <= end) {
+                continue;
+            }
+            let Some(visible) = candidate.checked_add(lead) else {
+                continue;
+            };
+            let trial = match &frames {
+                Some(f) => f.schedule(&source.timeline, &[visible]),
+                None => plan(&source.timeline, &[candidate], duration),
+            };
+            let Ok((_, rows)) = trial else { continue };
+            let result = &rows[0];
+            if result.end - candidate != duration {
+                continue;
+            }
+            let rank = (
+                result.weapon_entity != entity,
+                offset.unsigned_abs(),
+                candidate,
+            );
+            if best.is_none_or(|(old, _, _)| rank < old) {
+                best = Some((rank, visible, result.end));
+            }
+        }
+        let Some((_, tick, end)) = best else {
+            return Ok(None);
+        };
+        ticks.push(tick);
+        previous_end = Some(end);
+    }
+    let mut updated = details.clone();
+    updated["authored_windows"] = details["windows"].clone();
+    updated["adapted_for"] = serde_json::json!(parent);
+    Ok(Some(
+        schedule(demo, source, &ticks, frames, duration, updated)?.0,
+    ))
+}
+
+fn schedule(
+    demo: &[u8],
+    source: Source,
+    ticks: &[i32],
+    frames: Option<FrameWindow>,
+    duration: i32,
+    mut details: serde_json::Value,
+) -> Result<(Vec<u8>, Vec<Inspection>)> {
+    let (mut writes, report) = match &frames {
+        Some(f) => f.schedule(&source.timeline, ticks)?,
+        None => plan(&source.timeline, ticks, duration)?,
+    };
+    if frames.is_some_and(|f| f.lead < f.offset) {
+        accelerate(&source.builder, &source.timeline, &mut writes, &report)?;
+    }
+    let edited = apply(demo, source, writes)?;
+    details["windows"] = serde_json::to_value(&report)?;
+    Ok((
+        crate::history::record(demo, edited, "weapon_inspect", details)?,
+        report,
+    ))
+}
+
+pub(crate) fn replay(
+    demo: &[u8],
+    ticks: &[i32],
+    details: &serde_json::Value,
+) -> Result<(Vec<u8>, Vec<Inspection>)> {
+    let pawn = serde_json::from_value(details["pawn"].clone())?;
+    let frames = frame_settings(details)?;
+    let duration = if frames.is_some() {
+        0
+    } else {
+        serde_json::from_value(details["duration_ticks"].clone())?
+    };
+    schedule(
+        demo,
+        scan(demo, pawn, FIELDS)?,
+        ticks,
+        frames,
+        duration,
+        details.clone(),
+    )
+}
+
 /// Schedule an end-exclusive frame interval. The supplied ticks mark the first visible frame.
 pub fn insert_frames(
     demo: &[u8],
@@ -459,20 +591,8 @@ pub fn insert_frames(
     fps: u32,
     lead: Option<u32>,
 ) -> Result<(Vec<u8>, Vec<Inspection>)> {
-    let window = FrameWindow::parse(bounds, fps, lead)?;
-    let source = scan(demo, pawn, FIELDS)?;
-    let (mut writes, report) = window.schedule(&source.timeline, ticks)?;
-    if window.lead < window.offset {
-        accelerate(&source.builder, &source.timeline, &mut writes, &report)?;
-    }
-    let edited = apply(demo, source, writes)?;
-    let edited = crate::history::record(
-        demo,
-        edited,
-        "weapon_inspect",
-        serde_json::json!({"pawn":pawn,"windows":report,"frames":bounds,"fps":fps,"lead_in_ticks":lead}),
-    )?;
-    Ok((edited, report))
+    let details = serde_json::json!({"pawn":pawn,"frames":bounds,"fps":fps,"lead_in_ticks":lead});
+    replay(demo, ticks, &details)
 }
 
 /// Start inspections at demo ticks. Duration is a maximum in ticks, not a playback speed.
@@ -482,16 +602,8 @@ pub fn insert(
     ticks: &[i32],
     duration: i32,
 ) -> Result<(Vec<u8>, Vec<Inspection>)> {
-    let source = scan(demo, pawn, FIELDS)?;
-    let (writes, report) = plan(&source.timeline, ticks, duration)?;
-    let edited = apply(demo, source, writes)?;
-    let edited = crate::history::record(
-        demo,
-        edited,
-        "weapon_inspect",
-        serde_json::json!({"pawn":pawn,"windows":report,"duration_ticks":duration}),
-    )?;
-    Ok((edited, report))
+    let details = serde_json::json!({"pawn":pawn,"duration_ticks":duration});
+    replay(demo, ticks, &details)
 }
 
 fn apply(demo: &[u8], source: Source, writes: Vec<ScheduledFieldWrite>) -> Result<Vec<u8>> {
@@ -592,6 +704,29 @@ fn apply(demo: &[u8], source: Source, writes: Vec<ScheduledFieldWrite>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "set S2DVR_STACK_TEST_DEMO to Train round 12 with pawn 198"]
+    fn scalar_edits_share_a_packet_without_clobbering_each_other() -> Result<()> {
+        use crate::stack::{toggle, Mode};
+        let data = std::fs::read(std::env::var("S2DVR_STACK_TEST_DEMO")?)?;
+        let source = scan(&data, 198, FIELDS)?;
+        let (writes, _) = plan(&source.timeline, &[951], 80)?;
+        let edit = |input: &[u8], w: ScheduledFieldWrite| {
+            crate::replace_scheduled_entity_writes_with_create(input, vec![w], false)
+                .map(|(bytes, _)| bytes)
+        };
+        let first = edit(&data, writes[0].clone())?;
+        let both = edit(&first, writes[1].clone())?;
+        let (second, _) = toggle(&both, Some(1), false, Mode::Cascade)?;
+        let (restored, _) = toggle(&second, Some(1), true, Mode::Cascade)?;
+        ensure!(restored == both, "field replay changed the edited demo");
+        let mut overlap = writes[0].clone();
+        overlap.value = ScheduledScalar::U32(IDLE);
+        let conflict = edit(&first, overlap)?;
+        ensure!(toggle(&conflict, Some(1), false, Mode::Cascade).is_err(), "overlap accepted");
+        Ok(())
+    }
 
     fn fixture() -> Timeline {
         Timeline {

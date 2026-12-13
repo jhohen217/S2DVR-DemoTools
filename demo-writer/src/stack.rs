@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+mod fields;
+
 const TAG: u32 = 51007;
 const MAGIC: &[u8] = b"S2RE\x01";
 const MAX: usize = 64 << 20;
@@ -21,6 +23,7 @@ const MAX: usize = 64 << 20;
 enum Recipe {
     Parameters,
     Light(Value),
+    Fields(Vec<fields::Cell>),
     Frames(Vec<Change>),
 }
 
@@ -217,6 +220,9 @@ fn recipe(before: &[u8], after: &[u8], e: &Edit) -> Result<Recipe> {
             );
             Ok(Recipe::Light(snap))
         }
+        "entity_edit" => {
+            fields::capture(before, after, &e.details).or_else(|_| capture_changes(before, after))
+        }
         _ => capture_changes(before, after),
     }
 }
@@ -230,7 +236,7 @@ fn replay(data: &[u8], e: &Edit, recipe: &Recipe) -> Result<Vec<u8>> {
             stash(data, id, recipe)?,
             &e.operation,
             d.clone(),
-            e.disabled_at,
+            e.disabled_at.map(|n| (n, e.blocked_by)),
         );
     }
     match (e.operation.as_str(), recipe) {
@@ -276,19 +282,7 @@ fn replay(data: &[u8], e: &Edit, recipe: &Recipe) -> Result<Vec<u8>> {
                 })
                 .collect::<Result<_>>()?;
             ensure!(!ticks.is_empty(), "empty inspect windows");
-            let pawn = int(&d["pawn"])?;
-            let (out, actual) = if let Some(frames) = d["frames"].as_str() {
-                weapon_inspect::insert_frames(
-                    data,
-                    pawn,
-                    &ticks,
-                    frames,
-                    serde_json::from_value(d["fps"].clone())?,
-                    serde_json::from_value(d["lead_in_ticks"].clone())?,
-                )?
-            } else {
-                weapon_inspect::insert(data, pawn, &ticks, int(&d["duration_ticks"])?)?
-            };
+            let (out, actual) = weapon_inspect::replay(data, &ticks, d)?;
             ensure!(
                 actual.len() == windows.len()
                     && actual.iter().zip(windows).all(|(a, w)| {
@@ -313,6 +307,7 @@ fn replay(data: &[u8], e: &Edit, recipe: &Recipe) -> Result<Vec<u8>> {
             details["injected"] = report["injected"].clone();
             history::record(data, out, &e.operation, details)
         }
+        ("entity_edit", Recipe::Fields(cells)) => fields::apply(data, d, cells),
         (_, Recipe::Frames(changes)) => {
             history::record(data, replay_frames(data, changes)?, &e.operation, d.clone())
         }
@@ -320,21 +315,140 @@ fn replay(data: &[u8], e: &Edit, recipe: &Recipe) -> Result<Vec<u8>> {
     }
 }
 
-pub fn toggle(data: &[u8], requested: Option<usize>, enabled: bool) -> Result<(Vec<u8>, Value)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    Strict,
+    Cascade,
+    Adaptive,
+}
+
+// Infer links for older files too. Matching by time alone would accidentally
+// disable an inspection on an unrelated player or another carried item.
+fn depends_on(child: &Edit, parent: &Edit) -> bool {
+    if child.operation != "weapon_inspect"
+        || parent.operation != "weapon_switch"
+        || child.details["pawn"] != parent.details["pawn"]
+    {
+        return false;
+    }
+    let switch = &parent.details["switch"];
+    let (Some(start), Some(end)) = (switch["tick"].as_i64(), switch["return_tick"].as_i64()) else {
+        return false;
+    };
+    let windows = child
+        .details
+        .get("authored_windows")
+        .unwrap_or(&child.details["windows"]);
+    windows.as_array().is_some_and(|rows| {
+        rows.iter().any(|w| {
+            w["weapon_entity"] == switch["weapon"]
+                && w["start"]
+                    .as_i64()
+                    .is_some_and(|t| (start..end).contains(&t))
+        })
+    })
+}
+
+fn plan(
+    stack: &[Edit],
+    target: usize,
+    enabled: bool,
+    mode: Mode,
+    order: usize,
+) -> Result<Vec<Edit>> {
+    let mut edits = stack.to_vec();
+    let requested = &mut edits[target];
+    ensure!(
+        requested.disabled_at.is_some() == enabled || (!enabled && requested.blocked_by.is_some()),
+        "edit is already in the requested state"
+    );
+    requested.disabled_at = (!enabled).then_some(order);
+    requested.blocked_by = None;
+    if enabled && mode != Mode::Strict {
+        // Resolve an explicitly requested edit's earlier prerequisites.
+        let mut required = vec![false; edits.len()];
+        required[target] = true;
+        for i in (0..=target).rev() {
+            if !required[i] {
+                continue;
+            }
+            for j in 0..i {
+                if edits[j].disabled_at.is_some() && depends_on(&stack[i], &stack[j]) {
+                    required[j] = true;
+                    edits[j].disabled_at = None;
+                    edits[j].blocked_by = None;
+                }
+            }
+        }
+    }
+    for i in 0..edits.len() {
+        if let Some(parent) = edits[i].blocked_by {
+            ensure!(
+                edits[..i]
+                    .iter()
+                    .any(|p| p.id == Some(parent) && depends_on(&edits[i], p)),
+                "invalid inspection prerequisite"
+            );
+            if edits[..i]
+                .iter()
+                .any(|p| p.id == Some(parent) && p.disabled_at.is_none())
+            {
+                edits[i].blocked_by = None;
+                if mode != Mode::Strict {
+                    edits[i].disabled_at = None;
+                }
+            }
+        }
+        if let Some(parent) = edits[i].details["adapted_for"].as_u64() {
+            if edits[..i]
+                .iter()
+                .any(|p| p.id == Some(parent as usize) && p.disabled_at.is_none())
+            {
+                let d = edits[i].details.as_object_mut().context("bad adaptation")?;
+                let windows = d
+                    .remove("authored_windows")
+                    .context("missing original inspection")?;
+                d.remove("adapted_for");
+                d.insert("windows".into(), windows);
+            } else {
+                continue;
+            }
+        }
+        if mode == Mode::Strict || edits[i].disabled_at.is_some() {
+            continue;
+        }
+        if let Some(parent) = edits[..i].iter().rev().find(|e| {
+            e.disabled_at.is_some()
+                && (e.disabled_at == Some(order)
+                    || stack[i].blocked_by.is_some()
+                    || stack[i].details["adapted_for"].is_number())
+                && depends_on(&edits[i], e)
+        }) {
+            let (when, by) = (parent.disabled_at, parent.id);
+            edits[i].disabled_at = when;
+            edits[i].blocked_by = by;
+        }
+    }
+    Ok(edits)
+}
+
+pub fn toggle(
+    data: &[u8],
+    requested: Option<usize>,
+    enabled: bool,
+    mode: Mode,
+) -> Result<(Vec<u8>, Value)> {
     let log = history::read(&first_file_header_payload(data)?)?.context("no edit history")?;
     let id = requested
         .or_else(|| log.redo_id())
         .context("no disabled edits to redo")?;
     let stack = log.stack();
     ensure!(stack.len() <= undo::MAX_STEPS, "too many edits");
-    let start = stack
+    let target = stack
         .iter()
         .position(|e| e.id == Some(id))
         .with_context(|| format!("edit #{id} is missing or behind a permanent processing step"))?;
-    ensure!(
-        stack[start].disabled_at.is_some() == enabled,
-        "edit #{id} is already in the requested state"
-    );
     let order = stack
         .iter()
         .filter_map(|e| e.disabled_at)
@@ -342,6 +456,14 @@ pub fn toggle(data: &[u8], requested: Option<usize>, enabled: bool) -> Result<(V
         .unwrap_or(0)
         .checked_add(1)
         .context("invalid disable order")?;
+    let planned = plan(stack, target, enabled, mode, order)?;
+    let start = stack
+        .iter()
+        .zip(&planned)
+        .position(|(a, b)| {
+            a.disabled_at != b.disabled_at || a.blocked_by != b.blocked_by || a.details != b.details
+        })
+        .context("no edit changed")?;
     let mut suffix = Vec::new();
     let mut current = Cow::Borrowed(data);
     let mut budget = 0;
@@ -353,14 +475,32 @@ pub fn toggle(data: &[u8], requested: Option<usize>, enabled: bool) -> Result<(V
             budget += changes.iter().map(|c| c.bytes.len()).sum::<usize>();
             ensure!(budget <= MAX, "replay exceeds 64 MiB of changed frames");
         }
-        suffix.push((e.clone(), action));
+        suffix.push(action);
         current = Cow::Owned(prev);
     }
-    for (mut e, action) in suffix.into_iter().rev() {
-        if e.id == Some(id) {
-            e.disabled_at = (!enabled).then_some(order)
+    let mut affected = Vec::new();
+    let mut adapted = Vec::new();
+    for ((old, e), action) in stack[start..]
+        .iter()
+        .zip(&planned[start..])
+        .zip(suffix.into_iter().rev())
+    {
+        if old.disabled_at != e.disabled_at
+            || old.blocked_by != e.blocked_by
+            || old.details != e.details
+        {
+            affected.push(e.id.unwrap());
         }
-        current = Cow::Owned(replay(&current, &e, &action).with_context(|| {
+        if mode == Mode::Adaptive && e.operation == "weapon_inspect" && old.disabled_at.is_none() {
+            if let Some(parent) = e.blocked_by {
+                if let Some(out) = weapon_inspect::adapt(&current, &e.details, parent)? {
+                    adapted.push(e.id.unwrap());
+                    current = Cow::Owned(out);
+                    continue;
+                }
+            }
+        }
+        current = Cow::Owned(replay(&current, e, &action).with_context(|| {
             format!(
                 "cannot change #{id}: conflict at edit #{} ({})",
                 e.id.unwrap(),
@@ -380,13 +520,55 @@ pub fn toggle(data: &[u8], requested: Option<usize>, enabled: bool) -> Result<(V
     }
     Ok((
         current.into_owned(),
-        json!({"edit":id,"enabled":enabled,"replayed":stack.len()-start-1,"history":updated.summary()}),
+        json!({"edit":id,"mode":mode,"affected":affected,"adapted":adapted,"enabled":enabled,"replayed":stack.len()-start-1,"history":updated.summary()}),
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cascade_tracks_multiple_prerequisites_and_manual_disables() -> Result<()> {
+        let make = |id, kind: &str, details| -> Result<Edit> {
+            Ok(serde_json::from_value(
+                json!({"id":id,"type":kind,"version":"1.9.0","input_sha256":"A".repeat(64),"details":details,"reversible":true}),
+            )?)
+        };
+        let switch = |id, pawn, weapon| {
+            make(
+                id,
+                "weapon_switch",
+                json!({"pawn":pawn,"switch":{"tick":10,"return_tick":100,"weapon":weapon}}),
+            )
+        };
+        let mut edits = vec![
+            switch(1, 1, 72)?,
+            switch(2, 1, 73)?,
+            switch(3, 2, 72)?,
+            make(
+                4,
+                "weapon_inspect",
+                json!({"pawn":1,"windows":[{"start":20,"weapon_entity":72},{"start":40,"weapon_entity":73}]}),
+            )?,
+        ];
+        let mode = Mode::Cascade;
+        edits = plan(&edits, 2, false, mode, 1)?;
+        assert!(edits[3].disabled_at.is_none());
+        edits = plan(&edits, 0, false, mode, 2)?;
+        assert_eq!(edits[3].blocked_by, Some(1));
+        edits = plan(&edits, 1, false, mode, 3)?;
+        edits = plan(&edits, 0, true, mode, 4)?;
+        assert_eq!(edits[3].blocked_by, Some(2));
+        let restored = plan(&edits, 3, true, mode, 4)?;
+        assert!(restored[1].disabled_at.is_none() && restored[3].disabled_at.is_none());
+        assert_eq!(restored[2].disabled_at, Some(1));
+        edits = plan(&edits, 3, false, mode, 4)?;
+        edits = plan(&edits, 1, true, mode, 5)?;
+        assert_eq!(edits[3].disabled_at, Some(4));
+        assert_eq!(edits[3].blocked_by, None);
+        Ok(())
+    }
 
     #[test]
     fn packet_replay_refuses_to_overwrite_another_edit() -> Result<()> {

@@ -260,9 +260,39 @@ def main():
                                       "--entity", str(pawn), "--tick", str(choice["ready"] + 1))[0]
                 if report["weapon_entity"] != weapon or report["end"] > until:
                     raise RuntimeError("Inspection did not respect the switch interval")
-                error = rejected("disable", "switch-inspect.dem", "--edit", "1")
+                error = rejected("disable", "switch-inspect.dem", "--edit", "1", "--mode", "strict")
                 if b"conflict at edit #2" not in error:
                     raise RuntimeError("Missing dependent inspection conflict")
+                linked = read_json(parser_exe, "disable", "switch-inspect.dem", "--edit", "1", "-o", "linked.dem")
+                if (linked["mode"] != "cascade" or linked["affected"] != [1, 2]
+                        or linked["history"]["redo_id"] != 1 or linked["history"]["edits"][-1]["blocked_by"] != 1):
+                    raise RuntimeError("Incorrect dependent inspection state")
+                read_json(writer, "redo", "linked.dem", "-o", "linked-on.dem")
+                read_json(writer, "enable", "linked.dem", "--edit", "2", "-o", "child-on.dem")
+                for restored in ("linked-on.dem", "child-on.dem"):
+                    if digest(folder / restored) != digest(folder / "switch-inspect.dem"):
+                        raise RuntimeError("Linked switch and inspection did not restore exactly")
+                read_json(writer, "disable", "linked.dem", "--edit", "2", "-o", "keep.dem")
+                kept = read_json(writer, "enable", "keep.dem", "--edit", "1", "-o", "kept.dem")["history"]
+                if kept["redo_id"] != 2 or kept["undo_steps"] != 1:
+                    raise RuntimeError("Restoring switch enabled a manually disabled inspection")
+                adaptive = read_json(parser_exe, "disable", "switch-inspect.dem", "--edit", "1",
+                                     "--mode", "adaptive", "-o", "adaptive.dem")
+                if adaptive["adapted"] not in ([], [2]) or adaptive["affected"] != [1, 2]:
+                    raise RuntimeError("Unexpected adaptive inspection report")
+                entry = adaptive["history"]["edits"][-1]
+                if adaptive["adapted"]:
+                    details = entry["details"]
+                    if (details["adapted_for"] != 1 or details["authored_windows"] != [report]
+                            or abs(details["windows"][0]["start"] - report["start"]) > 64
+                            or entry.get("disabled_at")):
+                        raise RuntimeError("Lost original inspection or exceeded adaptation limits")
+                elif entry.get("blocked_by") != 1:
+                    raise RuntimeError("Missing Cascade fallback")
+                verify_demo("adaptive.dem")
+                read_json(writer, "enable", "adaptive.dem", "--edit", "1", "-o", "original.dem")
+                if digest(folder / "original.dem") != digest(folder / "switch-inspect.dem"):
+                    raise RuntimeError("Adaptive inspection did not restore exactly")
                 read_json(writer, "disable", "switch-inspect.dem", "--edit", "2", "-o", "idle.dem")
                 off = read_json(writer, "undo", "idle.dem", "--edit", "1", "-o", "inactive.dem")["history"]
                 if off["edited"] or off["synthetic_gameplay"] or off["undo_steps"] or off["redo_id"] != 1:
