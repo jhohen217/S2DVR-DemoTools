@@ -2,6 +2,8 @@
 
 Windows command-line tools for parsing, trimming and upgrading Counter-Strike 2 demos. You can run them independently of S2DVR. Download the [Windows x64 package](https://github.com/jhohen217/S2DVR-DemoTools/releases) and extract the entire archive into a new directory.
 
+[What changed in the upgrader fork](cs2-demo-upgrade/README.md) · [Conversion benchmarks](cs2-demo-upgrade/PERFORMANCE.md#verified-conversion-against-chetdejong-v102)
+
 ## Try it on a recording
 
 Run PowerShell from the extracted folder. Use a new output filename and retain the original recording.

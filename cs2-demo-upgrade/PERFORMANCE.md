@@ -1,5 +1,19 @@
 # VersionUpgrade 2.0 performance and replay checks
 
+## Verified conversion against ChetdeJong v1.0.2
+
+Compared the Windows binaries from [ChetdeJong v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/releases/tag/v1.0.2) and [DemoTools v1.10.0](https://github.com/jhohen217/S2DVR-DemoTools/releases/tag/v1.10.0). The latter ships `s2dvr-upgrade` 2.0.0. Both targeted 1.41.5.5 on the same Core i9-9900K with `--threads 16 --verify --json`.
+
+| Input | ChetdeJong | S2DVR | Speedup |
+| --- | ---: | ---: | ---: |
+| Train match, 393.8 MB | 14.58 s | 8.36 s | 1.74× |
+| Train round, 6.28 MB | 602 ms | 378 ms | 1.59× |
+| 22 clips, 191.9 MB total | 5.56 s | 2.30 s | 2.41× |
+
+Each time is the median of five runs after one warm-up per tool and workload. Runs alternated order and included process startup, reading, conversion, writing and each tool’s verification. Ratios use unrounded medians.
+
+S2DVR verified 24 of 24 clips. The upstream verifier reported inconsistent baseline classes after seeking in two clips, including when tested individually. Batch timings use only the 22 files that both tools verified. These results cover the tested recordings and do not establish in-game playback parity.
+
 ## Post-2.0 stream reuse and writer cleanup
 
 This run compares the released v2.0.0 executable against the stream reuse changes on the same local Windows SSD. The Train source and the 24-clip batch match the earlier study. Times are medians in seconds across three alternating conversion trials and five alternating trim trials. Lower is faster. Compare builds within each row because storage and system load differ from earlier measurements.
