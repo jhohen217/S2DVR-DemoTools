@@ -433,8 +433,8 @@ impl<'a> Plan<'a> {
 }
 
 pub fn list(demo: &[u8], pawn: i32, tick: i32) -> Result<Options> {
-    let (tl, events) = scan(demo, pawn, TRACKED)?;
-    Ok(Plan::new(&tl, &events, pawn, tick)?.options())
+    let source = scan(demo, pawn, TRACKED)?;
+    Ok(Plan::new(&source.timeline, &source.events, pawn, tick)?.options())
 }
 
 pub fn insert(
@@ -444,9 +444,13 @@ pub fn insert(
     weapon: i32,
     until: i32,
 ) -> Result<(Vec<u8>, Switch)> {
-    let (tl, events) = scan(demo, pawn, TRACKED)?;
-    let (writes, report) = Plan::new(&tl, &events, pawn, tick)?.writes(&tl, weapon, until)?;
-    Ok((apply_checked(demo, &tl, writes, TRACKED)?, report))
+    let source = scan(demo, pawn, TRACKED)?;
+    let (writes, report) = Plan::new(&source.timeline, &source.events, pawn, tick)?.writes(
+        &source.timeline,
+        weapon,
+        until,
+    )?;
+    Ok((apply(demo, source, writes)?, report))
 }
 
 #[cfg(test)]

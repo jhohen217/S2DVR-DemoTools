@@ -386,7 +386,7 @@ pub fn demo_packet_data(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, pros
         }
     }
     let packet = CDemoPacket::decode(bytes)?;
-    Ok(Cow::Owned(packet.data().to_vec()))
+    Ok(Cow::Owned(packet.data.unwrap_or_default().into()))
 }
 
 #[test]

@@ -371,10 +371,11 @@ impl BoundaryBuilder {
         };
         let mut first = FirstPassParser::new(&settings);
         first.anim_context = parser::first_pass::anim_context::AnimContextCapture::new(false);
-        let schema = first.parse_demo(demo, true)?;
+        first.parse_demo(demo, true)?;
+        let classes = first.cls_by_id.context("missing class table after schema parse")?;
         Ok(Self {
-            classes: schema.cls_by_id.to_vec(),
-            qf: schema.qfmap.clone(),
+            classes: std::sync::Arc::unwrap_or_clone(classes),
+            qf: first.qf_mapper,
             huf,
             stateful: Vec::new(),
             checkpoints: BTreeMap::new(),

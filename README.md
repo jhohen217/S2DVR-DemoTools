@@ -98,8 +98,12 @@ Omit -Test to build without running tests. The first build compiles bundled Duck
 For a local integration check, pass an uncompressed legacy recording and a valid round. This requires Python 3.11 or later.
 
 ```powershell
-python scripts/verify-suite.py match.dem --round 12 --baseline C:\previous\VersionUpgrade.exe
+python scripts/verify-suite.py match.dem --round 12 --baseline C:\previous\s2dvr-upgrade.exe
 ```
+
+To check animation editing, add `--weapon-inspect PAWN TICK` or `--weapon-switch PAWN TICK WEAPON UNTIL` with values from the upgraded round. The suite compares the writer and parser reports and output bytes. Add `--baseline-writer C:\previous\s2dvr-writer.exe` to check the edits against an earlier release that supports the selected commands.
+
+The standalone parser tests in `src/parser` use a local `test_demo.dem` fixture with SHA-256 `84a1a4191302bdd2a3bbb5a727842093744b1fb1a228aeec630369e44b622cb2`. Run `cargo test --locked --lib` from that directory with the fixture present. The recording is excluded from releases.
 
 The optional collection browser can be built from demoparser with `cargo build --release --locked --bin s2dvr-browser`. The older S2R fixture generators are [archived in the original fork](https://github.com/jhohen217/demoparser/tree/ff9e156fca420ed93c6c0165c7fa6f303d8b5cb0/src/demoparser_rust/src/bin). Keep frozen reader fixtures separate from current writer output.
 

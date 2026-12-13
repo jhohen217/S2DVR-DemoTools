@@ -1,7 +1,7 @@
 //! Add first-person inspect animations to recorded CS2 playback, without editing inputs.
 use crate::boundary::{self, CompactVal, FieldWrite};
 use crate::index::DemoIndex;
-use crate::{suppress, ScheduledFieldWrite, ScheduledScalar, SmallPath};
+use crate::{ScheduledFieldWrite, ScheduledScalar, SmallPath};
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,21 +55,30 @@ fn number(w: &FieldWrite) -> Option<u32> {
     CompactVal::from_debug_str(&w.value).as_u32()
 }
 
-fn timeline(demo: &[u8], pawn: i32) -> Result<Timeline> {
-    Ok(scan(demo, pawn, FIELDS)?.0)
+// Reuse the input schema and lifetime scan for scheduling. Output checks still
+// decode the edited file independently, including its own schema and events.
+struct Source {
+    index: DemoIndex,
+    builder: boundary::BoundaryBuilder,
+    events: Vec<boundary::EntityEvent>,
+    timeline: Timeline,
+    fields: &'static [&'static str],
 }
 
-fn scan(demo: &[u8], pawn: i32, fields: &[&str]) -> Result<(Timeline, Vec<boundary::EntityEvent>)> {
+fn scan(demo: &[u8], pawn: i32, fields: &'static [&'static str]) -> Result<Source> {
     ensure!(
         (1..0x3fff).contains(&pawn),
         "expected a player pawn entity index"
     );
     let index = DemoIndex::build(demo)?;
-    let (original, events, _) =
-        boundary::scan_entity_stream(demo, &index, -1, i32::MIN, i32::MAX, Some(fields))?;
-    let scan = suppress::scan_packets_clocks_events_shots(demo, &index, &[])?;
+    let builder = boundary::BoundaryBuilder::new_schema_only(demo)?;
+    let (original, events, scan) = builder.animation_stream(demo, &index, fields)?;
     let mut clock = BTreeMap::new();
-    let checkpoints: BTreeSet<_> = scan.checkpoint_ticks.into_iter().collect();
+    let checkpoints: BTreeSet<_> = index
+        .full_packets
+        .iter()
+        .map(|&i| index.frames[i].tick())
+        .collect();
     let mut barriers = checkpoints.clone();
     for frame in &index.frames {
         if frame.cmd == crate::frame::CMD_PACKET {
@@ -199,18 +208,21 @@ fn scan(demo: &[u8], pawn: i32, fields: &[&str]) -> Result<(Timeline, Vec<bounda
         }
     }
     windows.sort_by_key(|w| w.first);
-    Ok((
-        Timeline {
+    Ok(Source {
+        timeline: Timeline {
             windows,
             clock,
             original,
         },
         events,
-    ))
+        builder,
+        index,
+        fields,
+    })
 }
 
 pub(crate) fn list(demo: &[u8], pawn: i32) -> Result<()> {
-    let timeline = timeline(demo, pawn)?;
+    let timeline = scan(demo, pawn, FIELDS)?.timeline;
     println!("first_tick,last_start_tick,weapon_entity,weapon_class");
     for w in &timeline.windows {
         let last = timeline.clock.range(w.first..w.end).next_back().unwrap().0;
@@ -381,13 +393,13 @@ impl FrameWindow {
 
 /// Leave the recorded playback speed untouched unless a shortened lead-in was requested.
 fn accelerate(
-    demo: &[u8],
+    builder: &boundary::BoundaryBuilder,
     timeline: &Timeline,
     writes: &mut Vec<ScheduledFieldWrite>,
     rows: &[Inspection],
 ) -> Result<()> {
     let classes: Vec<_> = rows.iter().map(|row| row.weapon_class.as_str()).collect();
-    let paths = boundary::class_field_paths_batch(demo, &DemoIndex::build(demo)?, &classes)?;
+    let paths = builder.class_field_paths_batch(&classes)?;
     for row in rows {
         let capture = row.capture.as_ref().context("missing capture interval")?;
         let fields = paths
@@ -448,12 +460,12 @@ pub fn insert_frames(
     lead: Option<u32>,
 ) -> Result<(Vec<u8>, Vec<Inspection>)> {
     let window = FrameWindow::parse(bounds, fps, lead)?;
-    let timeline = timeline(demo, pawn)?;
-    let (mut writes, report) = window.schedule(&timeline, ticks)?;
+    let source = scan(demo, pawn, FIELDS)?;
+    let (mut writes, report) = window.schedule(&source.timeline, ticks)?;
     if window.lead < window.offset {
-        accelerate(demo, &timeline, &mut writes, &report)?;
+        accelerate(&source.builder, &source.timeline, &mut writes, &report)?;
     }
-    Ok((apply(demo, &timeline, writes)?, report))
+    Ok((apply(demo, source, writes)?, report))
 }
 
 /// Start inspections at demo ticks. Duration is a maximum in ticks, not a playback speed.
@@ -463,26 +475,50 @@ pub fn insert(
     ticks: &[i32],
     duration: i32,
 ) -> Result<(Vec<u8>, Vec<Inspection>)> {
-    let timeline = timeline(demo, pawn)?;
-    let (writes, report) = plan(&timeline, ticks, duration)?;
-    Ok((apply(demo, &timeline, writes)?, report))
+    let source = scan(demo, pawn, FIELDS)?;
+    let (writes, report) = plan(&source.timeline, ticks, duration)?;
+    Ok((apply(demo, source, writes)?, report))
 }
 
-fn apply(demo: &[u8], timeline: &Timeline, writes: Vec<ScheduledFieldWrite>) -> Result<Vec<u8>> {
-    apply_checked(demo, timeline, writes, FIELDS)
-}
-
-fn apply_checked(
-    demo: &[u8],
-    timeline: &Timeline,
-    writes: Vec<ScheduledFieldWrite>,
-    fields: &[&str],
-) -> Result<Vec<u8>> {
-    let (out, _) = crate::apply_scheduled_entity_writes(demo, writes.clone())?;
-    crate::upgrader::pipeline::verify_candidate_inproc(
-        &out,
-        &crate::upgrader::wire::event_rows(demo)?,
+fn apply(demo: &[u8], source: Source, writes: Vec<ScheduledFieldWrite>) -> Result<Vec<u8>> {
+    let Source {
+        index,
+        builder,
+        events,
+        timeline,
+        fields,
+    } = source;
+    let (out, _, _) = crate::apply_scheduled_entity_writes_combined_with_builder(
+        demo,
+        &index,
+        &builder,
+        Vec::new(),
+        writes.clone(),
+        crate::ScheduledWriteOptions {
+            parallel_single_clip: true,
+            ..Default::default()
+        },
+        Some(&events),
     )?;
+    drop((index, builder, events));
+    let candidate = DemoIndex::build(&out)?;
+    let verify = || {
+        crate::upgrader::pipeline::verify_indexed_candidate(
+            &out,
+            &candidate,
+            &crate::upgrader::wire::event_rows(demo)?,
+        )
+    };
+    let readback =
+        || boundary::field_writes_matching(&out, &candidate, -1, i32::MIN, i32::MAX, fields);
+    let actual = if crate::in_batch_worker() {
+        verify()?;
+        readback()?
+    } else {
+        let (verified, actual) = rayon::join(verify, readback);
+        verified?;
+        actual?
+    };
 
     // Every original animation, active handle and life-state write must still be present in order.
     let mut expected = timeline.original.iter();
@@ -495,14 +531,7 @@ fn apply_checked(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    for actual in boundary::field_writes_matching(
-        &out,
-        &DemoIndex::build(&out)?,
-        -1,
-        i32::MIN,
-        i32::MAX,
-        fields,
-    )? {
+    for actual in actual {
         if let Some(value) = pending.remove(&(
             actual.tick,
             actual.entity,

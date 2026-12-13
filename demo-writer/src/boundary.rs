@@ -1035,6 +1035,18 @@ impl<'a> WriteFilter<'a> {
         }
     }
 
+    // A vector or array can carry a matching leaf at any index. Inspect its schema
+    // once rather than expanding the elements or guessing from the container's name.
+    fn matches_tree(&self, field: &Field) -> bool {
+        self.matches(field) || match field {
+            Field::Array(a) => self.matches_tree(&a.field_enum),
+            Field::Vector(v) => self.matches_tree(&v.field_enum),
+            Field::Serializer(s) => s.serializer.fields.iter().any(|f| self.matches_tree(f)),
+            Field::Pointer(p) => p.serializer.fields.iter().any(|f| self.matches_tree(f)),
+            Field::Value(_) | Field::None => false,
+        }
+    }
+
     fn matches(&self, field: &Field) -> bool {
         let is_resource = || {
             field_schema_type_ref(field).is_some_and(|s| {
@@ -1490,7 +1502,7 @@ impl<'a> State<'a> {
             Option<&[Option<ClassAg2FieldLookup>]>,
             &mut Vec<CompactFieldWrite>,
         )>,
-        resource_handle_class_mask: Option<&[bool]>,
+        write_class_mask: Option<&[bool]>,
         extra_watch: Option<(
             Option<u32>,
             Option<&mut ahash::AHashSet<i32>>,
@@ -1515,7 +1527,7 @@ impl<'a> State<'a> {
             write_filter,
             out,
             compact_ag2,
-            resource_handle_class_mask,
+            write_class_mask,
             extra_watch,
             events,
             checkpoint,
@@ -1544,7 +1556,7 @@ impl<'a> State<'a> {
             Option<&[Option<ClassAg2FieldLookup>]>,
             &mut Vec<CompactFieldWrite>,
         )>,
-        resource_handle_class_mask: Option<&[bool]>,
+        write_class_mask: Option<&[bool]>,
         mut extra_watch: Option<(
             Option<u32>,
             Option<&mut ahash::AHashSet<i32>>,
@@ -1680,11 +1692,7 @@ impl<'a> State<'a> {
                 .as_ref()
                 .and_then(|(_, _, v)| v.as_ref())
                 .is_some_and(|(cid, _, _, _)| entity_class == *cid);
-            let check_writes = match write_filter {
-                WriteFilter::OnlyResourceHandles => resource_handle_class_mask
-                    .is_none_or(|mask| mask.get(class_idx).copied().unwrap_or(false)),
-                _ => true,
-            };
+            let check_writes = write_class_mask.is_none_or(|mask| mask.get(class_idx).copied().unwrap_or(true));
             // A negative index means every entity, which is how a class is found when its index
             // is not known in advance.
             if watching && (id == entity_id || entity_id < 0) {
@@ -1791,7 +1799,12 @@ impl<'a> State<'a> {
                         None
                     };
                     if want_emit {
-                        let bits_val = bits.as_ref().expect("bits computed for emit").clone();
+                        // Only the stateful observer needs a second copy of the wire bits.
+                        let bits_val = if store_values {
+                            bits.as_ref().expect("bits computed for emit").clone()
+                        } else {
+                            bits.take().expect("bits computed for emit")
+                        };
                         out.push(FieldWrite {
                             tick,
                             entity: id,
@@ -1814,12 +1827,7 @@ impl<'a> State<'a> {
                                 _ => format!("{value:?}"),
                             },
                             path: fp.path[..=fp.last].to_vec(),
-                            bits: if store_values {
-                                bits_val
-                            } else {
-                                bits.take().expect("bits computed for emit");
-                                bits_val
-                            },
+                            bits: bits_val,
                         });
                     }
                     if store_values {
@@ -3033,10 +3041,69 @@ fn scan_entity_stream_inner(
     include_pose_baselines: bool,
     track_values: bool,
     only_resource_handles: bool,
-    mut collect_ordinary_lifecycle: Option<&mut std::collections::HashSet<(i32, i32)>>,
-    mut collect_server_info_frames: Option<&mut ahash::AHashSet<usize>>,
+    collect_ordinary_lifecycle: Option<&mut std::collections::HashSet<(i32, i32)>>,
+    collect_server_info_frames: Option<&mut ahash::AHashSet<usize>>,
 ) -> Result<(Vec<FieldWrite>, Vec<EntityEvent>, Vec<BodyYawCreate>)> {
     let builder = BoundaryBuilder::new_schema_only(demo)?;
+    scan_prepared(demo, idx, &builder, entity_id, from_tick, to_tick, only_fields,
+        include_pose_baselines, track_values, only_resource_handles,
+        collect_ordinary_lifecycle, collect_server_info_frames, None)
+}
+
+#[derive(Default)]
+pub(crate) struct AnimationTiming {
+    pub net_ticks: ahash::AHashMap<i32, u32>,
+    pub shots: Vec<crate::suppress::Shot>,
+}
+
+impl AnimationTiming {
+    fn observe(&mut self, frame: usize, tick: i32, checkpoint: bool, kind: u32, bytes: &[u8]) {
+        if kind == 4 {
+            if let Some(net) = csgoproto::CnetMsgTick::decode(bytes).ok().and_then(|msg| msg.tick) {
+                if checkpoint {
+                    self.net_ticks.entry(tick).or_insert(net);
+                } else {
+                    self.net_ticks.insert(tick, net);
+                }
+            }
+        } else if let Some(shot) = crate::suppress::decode_shot_message(frame, tick, bytes) {
+            self.shots.push(shot);
+        }
+    }
+}
+
+impl BoundaryBuilder {
+    pub(crate) fn animation_stream(
+        &self, demo: &[u8], idx: &index::DemoIndex, fields: &[&str],
+    ) -> Result<(Vec<FieldWrite>, Vec<EntityEvent>, AnimationTiming)> {
+        let mut timing = AnimationTiming::default();
+        let (writes, events, _) = scan_prepared(demo, idx, self, -1, i32::MIN, i32::MAX,
+            Some(fields), false, false, false, None, None, Some(&mut timing))?;
+        Ok((writes, events, timing))
+    }
+}
+
+fn scan_prepared(
+    demo: &[u8],
+    idx: &index::DemoIndex,
+    builder: &BoundaryBuilder,
+    entity_id: i32,
+    from_tick: i32,
+    to_tick: i32,
+    only_fields: Option<&[&str]>,
+    include_pose_baselines: bool,
+    track_values: bool,
+    only_resource_handles: bool,
+    mut collect_ordinary_lifecycle: Option<&mut std::collections::HashSet<(i32, i32)>>,
+    mut collect_server_info_frames: Option<&mut ahash::AHashSet<usize>>,
+    mut timing: Option<&mut AnimationTiming>,
+) -> Result<(Vec<FieldWrite>, Vec<EntityEvent>, Vec<BodyYawCreate>)> {
+    let filter = WriteFilter::from_legacy(only_fields, only_resource_handles);
+    let mask = (entity_id < 0 && from_tick <= to_tick && !matches!(filter, WriteFilter::All))
+        .then(|| builder.classes.iter().map(|c| {
+            c.serializer.fields.iter().any(|field| filter.matches_tree(field))
+        }).collect::<Vec<_>>());
+    let mut paths_buf = Vec::new();
     let mut state = builder.empty_state();
     let mut written = Vec::new();
     let mut events = Vec::new();
@@ -3070,8 +3137,11 @@ fn scan_entity_stream_inner(
             _ => parser::first_pass::parser::demo_packet_data(raw)?,
         };
         let watch_server = !checkpoint && collect_server_info_frames.is_some();
+        let watch_timing = timing.is_some();
         bitwriter::for_each_message_filtered_slice_indexed_with_scratch(
-            &data, &mut scratch, |kind| kind == 55 || (watch_server && kind == 40),
+            &data, &mut scratch, |kind| kind == 55 || (watch_server && kind == 40)
+                || (watch_timing && ((kind == 4 && frame.cmd != CMD_SIGNON_PACKET)
+                    || (!checkpoint && kind == crate::suppress::GE_FIRE_BULLETS))),
             |_, kind, bytes| {
                 if kind == 40 {
                     if let Some(frames) = collect_server_info_frames.as_deref_mut() {
@@ -3079,14 +3149,28 @@ fn scan_entity_stream_inner(
                     }
                     return Ok(());
                 }
-                let msg = CsvcMsgPacketEntities::decode(bytes)?;
+                if kind != 55 {
+                    if let Some(clock) = timing.as_deref_mut() {
+                        clock.observe(frame.index, tick, checkpoint, kind, bytes);
+                    }
+                    return Ok(());
+                }
+                // Borrow ordinary packet data. Protobuf handles unusual envelopes, including
+                // repeated fields, with the same semantics as the original decoder.
+                let owned;
+                let view = if let Some(raw) = parse_packet_entities_wire(bytes) {
+                    raw.view
+                } else {
+                    owned = CsvcMsgPacketEntities::decode(bytes)?;
+                    PacketEntitiesView::from_prost(&owned)
+                };
                 let previous_events = events.len();
                 let previous_writes = written.len();
                 let ordered = !checkpoint && collect_ordinary_lifecycle.is_some();
-                state.observe_inner(
-                    &msg, tick, frame.index, frame.cmd, entity_id, from_tick, to_tick,
-                    only_fields, &mut written, &mut events, checkpoint, None,
-                    ordered.then_some(&mut ordered_buf), track_values, only_resource_handles,
+                state.observe_inner_filtered_with_ag2_view(
+                    &view, tick, frame.index, frame.cmd, entity_id, from_tick, to_tick,
+                    filter, &mut written, None, mask.as_deref(), None, &mut events, checkpoint,
+                    None, ordered.then_some(&mut ordered_buf), track_values, &mut paths_buf, None,
                 )?;
                 if let Some(set) = collect_ordinary_lifecycle.as_deref_mut() {
                     set.extend(ordered_buf.drain(..).map(|row| (row.entity, tick)));
@@ -9677,8 +9761,7 @@ mod pass7_smallpath_compact_tests {
     }
 
     #[cfg(feature = "fixture-tests")]
-    #[test]
-    fn serialized_entities_o1_skip_matches_field_walk_on_test_demo() {
+    fn fixture_demo() -> Vec<u8> {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let demo_path = [
             base.join("../src/demoparser_rust/src/parser/test_demo.dem"),
@@ -9687,7 +9770,34 @@ mod pass7_smallpath_compact_tests {
         .into_iter()
         .find(|p| p.is_file())
         .expect("test_demo.dem present in workspace");
-        let demo = std::fs::read(&demo_path).unwrap();
+        std::fs::read(&demo_path).unwrap()
+    }
+
+    #[cfg(feature = "fixture-tests")]
+    #[test]
+    fn fused_animation_timing_matches_independent_packet_scan() {
+        let demo = fixture_demo();
+        let idx = index::DemoIndex::build(&demo).unwrap();
+        let builder = BoundaryBuilder::new_schema_only(&demo).unwrap();
+        let wanted = ["m_hActiveWeapon", "m_hMyWeapons", "m_lifeState"];
+        let (writes, _, timing) = builder.animation_stream(&demo, &idx, &wanted).unwrap();
+        assert!(writes.iter().any(|w| w.name.ends_with(".m_hActiveWeapon")));
+        assert!(writes.iter().any(|w| w.name.ends_with(".m_hMyWeapons")));
+        let reference = crate::suppress::scan_packets_clocks_events_shots(&demo, &idx, &[]).unwrap();
+        assert_eq!(timing.net_ticks.len(), reference.net_ticks.len());
+        for (tick, net) in reference.net_ticks {
+            assert_eq!(timing.net_ticks.get(&tick), Some(&net));
+        }
+        let identity = |s: &crate::suppress::Shot| (s.frame, s.tick, s.entity_index);
+        assert!(timing.shots.iter().map(identity).eq(reference.shots.iter().map(identity)));
+        assert!(idx.full_packets.iter().map(|&i| idx.frames[i].tick())
+            .collect::<std::collections::BTreeSet<_>>().into_iter().eq(reference.checkpoint_ticks));
+    }
+
+    #[cfg(feature = "fixture-tests")]
+    #[test]
+    fn serialized_entities_o1_skip_matches_field_walk_on_test_demo() {
+        let demo = fixture_demo();
         let idx = index::DemoIndex::build(&demo).unwrap();
         let builder = BoundaryBuilder::new_schema_only(&demo).unwrap();
 
@@ -9938,15 +10048,7 @@ mod pass7_smallpath_compact_tests {
     #[cfg(feature = "fixture-tests")]
     #[test]
     fn shared_scheduled_editor_matches_owned_editor_byte_for_byte() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let demo_path = [
-            base.join("../src/demoparser_rust/src/parser/test_demo.dem"),
-            base.join("../src/parser/test_demo.dem"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .expect("test_demo.dem present in workspace");
-        let demo = std::fs::read(&demo_path).unwrap();
+        let demo = fixture_demo();
         let idx = index::DemoIndex::build(&demo).unwrap();
         let builder = BoundaryBuilder::new_schema_only(&demo).unwrap();
         let events_list = entity_events(&demo, &idx).unwrap();

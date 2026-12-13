@@ -238,7 +238,10 @@ fn verify_packet_frame_stream(
 }
 
 pub(crate) fn verify_candidate_inproc(candidate: &[u8], orig_events: &[(i32, Vec<u8>)]) -> Result<(usize, usize)> {
-	let idx = DemoIndex::build(candidate)?;
+	verify_indexed_candidate(candidate, &DemoIndex::build(candidate)?, orig_events)
+}
+
+pub(crate) fn verify_indexed_candidate(candidate: &[u8], idx: &DemoIndex, orig_events: &[(i32, Vec<u8>)]) -> Result<(usize, usize)> {
 	let report = idx.structural_report();
 	for check in &report {
 		ensure!(

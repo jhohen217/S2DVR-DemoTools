@@ -1,8 +1,8 @@
 """Exercise the staged Windows tools on one local legacy match. Leaves the input untouched."""
 import argparse
 import csv
-import os
 import hashlib
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--round", type=int, required=True)
     parser.add_argument("--tools", type=Path, default=Path("dist/windows-x64"))
     parser.add_argument("--baseline", type=Path, help="Previous s2dvr-upgrade.exe for comparison")
+    parser.add_argument("--baseline-writer", type=Path,
+                        help="Compare requested animation reports and demo bytes with this older writer")
     parser.add_argument("--light", nargs=3, metavar=("DONOR", "ENTITY", "TICK"),
                         help="Roundtrip a same-schema static light through the upgraded clip")
     parser.add_argument("--weapon-inspect", nargs=2, metavar=("PAWN", "TICK"), type=int,
@@ -38,57 +40,66 @@ def main():
             subprocess.run([program, *argv], cwd=folder, check=True, stdin=subprocess.DEVNULL)
 
         writer = tools / "s2dvr-writer.exe"
+        parser_exe = tools / "s2dvr-parser.exe"
         upgrade = tools / "s2dvr-upgrade.exe"
+
+        def read_json(program, *argv):
+            return json.loads(subprocess.check_output(
+                [program, *argv], cwd=folder, stdin=subprocess.DEVNULL))
+
+        def verify_demo(name):
+            run(writer, "verify", name)
+            run(writer, "roundtrip", name)
+
+        def compare_edit(name, *argv):
+            report = read_json(writer, *argv, "-o", name)
+            expected = digest(folder / name)
+            if expected == digest(folder / argv[1]):
+                raise RuntimeError(f"{name} was not edited")
+            executables = [("alias", parser_exe)]
+            if args.baseline_writer:
+                executables.append(("baseline", args.baseline_writer.resolve()))
+            for prefix, tool in executables:
+                other = f"{prefix}-{name}"
+                if read_json(tool, *argv, "-o", other) != report or digest(folder / other) != expected:
+                    raise RuntimeError(f"{name} differs for {tool}")
+            verify_demo(name)
+            return report
+
         trim = ["trim", source, "--round", str(args.round)]
         run(writer, *trim, "-o", "raw.dem")
         run(upgrade, *trim, "--upgrade", "-o", "combined.dem")
         run(writer, *trim, "--upgrade", "-o", "writer.dem")
-        run(tools / "s2dvr-parser.exe", "fetch", "--help")
+        run(parser_exe, "fetch", "--help")
         run(upgrade, "raw.dem", "--verify", "-o", "converted.dem")
-        run(tools / "s2dvr-parser.exe", "upgrade", "raw.dem", "--out", "receipt")
+        run(parser_exe, "upgrade", "raw.dem", "--out", "receipt")
         run(upgrade, "verify", "combined.dem", "--roundtrip-limit", "2000")
         if args.weapon_inspect:
             pawn, tick = map(str, args.weapon_inspect)
             request = ["weapon-inspect", "combined.dem", "--entity", pawn]
             run(writer, *request, "--list")
-            for exe, name in ((writer, "edited.dem"), (tools / "s2dvr-parser.exe", "alias.dem")):
-                run(exe, *request, "--tick", tick, "-o", name)
-            edited = digest(folder / "edited.dem")
-            if edited == digest(folder / "combined.dem") or edited != digest(folder / "alias.dem"):
-                raise RuntimeError("Expected identical inspection edits from both entry points")
-            run(writer, "verify", "edited.dem")
-            run(writer, "roundtrip", "edited.dem")
+            compare_edit("edited.dem", *request, "--tick", tick)
             # A normal lead-in should reproduce the exact start and duration of a direct edit.
             start = int(tick)
-            end = min(32, json.loads(subprocess.check_output(
-                [writer, *request, "--tick", tick, "--duration-ticks", "32", "-o", "direct.dem"],
-                cwd=folder, stdin=subprocess.DEVNULL))[0]["end"] - start)
+            direct = read_json(writer, *request, "--tick", tick, "--duration-ticks", "32", "-o", "direct.dem")
+            end = min(32, direct[0]["end"] - start)
             if end >= 5:
                 frame_args = [*request, "--tick", str(start + 4), "--inspect-frames", f"4:{end}", "--fps", "64"]
                 run(writer, *frame_args, "-o", "window.dem")
                 if digest(folder / "window.dem") != digest(folder / "direct.dem"):
                     raise RuntimeError("Normal inspect lead-in differs from the direct edit")
-                report = json.loads(subprocess.check_output(
-                    [tools / "s2dvr-parser.exe", *frame_args, "--lead-in-ticks", "2", "-o", "fast.dem"],
-                    cwd=folder, stdin=subprocess.DEVNULL))[0]
+                report = compare_edit("fast.dem", *frame_args, "--lead-in-ticks", "2")[0]
                 capture = report["capture"]
                 if (report["start"], capture["start"], capture["end_exclusive"], capture["lead_in_rate"]) != (
                         start + 2, start + 4, start + end, 2.0):
                     raise RuntimeError("Incorrect accelerated inspect interval")
-                run(writer, "verify", "fast.dem")
-                run(writer, "roundtrip", "fast.dem")
         if args.weapon_switch:
             pawn, tick, weapon, until = args.weapon_switch
             request = ["weapon-switch", "combined.dem", "--entity", str(pawn), "--tick", str(tick)]
-            options = json.loads(subprocess.check_output([writer, *request, "--list"], cwd=folder))
+            options = read_json(writer, *request, "--list")
             choice = next(item for item in options["choices"] if item["weapon"] == weapon)
             request += ["--weapon", str(weapon)]
-            for tool, name in ((writer, "switch.dem"), (tools / "s2dvr-parser.exe", "alias-switch.dem")):
-                run(tool, *request, "--until", str(until), "-o", name)
-            if digest(folder / "switch.dem") != digest(folder / "alias-switch.dem"):
-                raise RuntimeError("Switch edits differ between entry points")
-            run(writer, "verify", "switch.dem")
-            run(writer, "roundtrip", "switch.dem")
+            compare_edit("switch.dem", *request, "--until", str(until))
             run(writer, "weapon-timeline", "switch.dem", "-o", "switched.csv")
             with (folder / "switched.csv").open(newline="") as stream:
                 actual = [(int(row["tick"]), row["weapon_entity"]) for row in csv.DictReader(stream)
@@ -96,9 +107,8 @@ def main():
             if actual != [(tick, str(weapon)), (until, str(options["original"]))]:
                 raise RuntimeError(f"Unexpected active weapon history {actual}")
             if until > choice["ready"] + 2:
-                report = json.loads(subprocess.check_output(
-                    [writer, "weapon-inspect", "switch.dem", "--entity", str(pawn),
-                     "--tick", str(choice["ready"] + 1), "-o", "switch-inspect.dem"], cwd=folder))[0]
+                report = compare_edit("switch-inspect.dem", "weapon-inspect", "switch.dem",
+                                      "--entity", str(pawn), "--tick", str(choice["ready"] + 1))[0]
                 if report["weapon_entity"] != weapon or report["end"] > until:
                     raise RuntimeError("Inspection did not respect the switch interval")
             for invalid in (choice["earliest_return"] - 1, choice["latest_return"] + 1):
@@ -112,11 +122,8 @@ def main():
             donor, entity, tick = args.light
             donor = Path(donor).resolve()
             run(writer, "light", "snapshot", donor, entity, tick, "donor.json")
-            report = json.loads(subprocess.check_output(
-                [writer, "light", "inject", "combined.dem", donor, "donor.json", "lit.dem"],
-                cwd=folder, stdin=subprocess.DEVNULL))
-            run(writer, "verify", "lit.dem")
-            run(writer, "roundtrip", "lit.dem")
+            report = read_json(writer, "light", "inject", "combined.dem", donor, "donor.json", "lit.dem")
+            verify_demo("lit.dem")
             run(writer, "light", "snapshot", "lit.dem", str(report["new_entity"]), tick, "readback.json")
             original, restored = (json.loads((folder / f).read_bytes()) for f in ("donor.json", "readback.json"))
             for key in ("class_id", "serial", "unknown", "baseline"):
