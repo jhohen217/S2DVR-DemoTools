@@ -2651,7 +2651,7 @@ fn cmd_trim_many(args: &TrimArgs, list: &str, upgrader: Option<crate::upgrader::
         "resolving {} requested rounds (one full parse of the source demo)...",
         requested.len()
     );
-    let (all, demo_index, schema) = trim::resolve_trim_source(&demo)?;
+    let (all, demo_index, schema) = demo.scan_for_trim(trim::resolve_trim_source)?;
     let files = requested.len().min(rayon::current_num_threads());
     let upgrader = upgrader.map(|ctx| ctx.for_concurrent_files(files));
     eprintln!(
@@ -2759,8 +2759,8 @@ fn run_trim_with_context(args: &TrimArgs, upgrader: Option<crate::upgrader::Upgr
     let demo = map_demo(&args.demo)?;
     let (index, schema, start_tick, end_tick, label) = if let Some(text) = &args.ticks {
         let (start, end) = parse_range(text)?;
-        (DemoIndex::build(&demo)?, boundary::BoundaryBuilder::new_schema_only(&demo)?,
-            start, end, format!("ticks {start}-{end}"))
+        let index = demo.scan_for_trim(DemoIndex::build)?;
+        (index, boundary::BoundaryBuilder::new_schema_only(&demo)?, start, end, format!("ticks {start}-{end}"))
     } else {
         let (first, last) = match (args.round, &args.rounds) {
             (Some(n), None) => (n, n),
@@ -2769,7 +2769,7 @@ fn run_trim_with_context(args: &TrimArgs, upgrader: Option<crate::upgrader::Upgr
         };
         let started = Instant::now();
         eprintln!("resolving rounds (full parse of the source demo)...");
-        let (all, index, schema) = trim::resolve_trim_source(&demo)?;
+        let (all, index, schema) = demo.scan_for_trim(trim::resolve_trim_source)?;
         eprintln!(
             "  {} rounds in {:.1}s",
             all.len(),

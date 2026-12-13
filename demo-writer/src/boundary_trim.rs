@@ -15,6 +15,86 @@ enum CheckpointScanEvent {
     StatefulMessage(NetMessage),
 }
 
+fn is_table_message(kind: u32) -> bool {
+    matches!(kind, 44 | 45 | 51)
+}
+
+fn is_stateful_message(kind: u32) -> bool {
+    matches!(kind, 6 | 8 | 9 | 11 | 12 | 13 | 43 | 46 | 50 | 53 | 54 | 63 | 75)
+}
+
+fn scan_checkpoint_chunk(
+    demo: &[u8],
+    frames: &[crate::frame::FrameRef],
+    first_full: usize,
+) -> Result<Vec<CheckpointScanEvent>> {
+    let mut decoder = snap::raw::Decoder::new();
+    let mut decomp_buf = Vec::new();
+    let mut scratch = Vec::new();
+    let mut events = Vec::new();
+    for frame in frames {
+        match frame.cmd {
+            CMD_STRING_TABLES => {
+                let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
+                events.push(CheckpointScanEvent::StringTables(CDemoStringTables::decode(raw)?));
+            }
+            CMD_FULL_PACKET => {
+                let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
+                events.push(CheckpointScanEvent::FullPacket {
+                    frame_index: frame.index,
+                    snapshot: CDemoFullPacket::decode(raw)?.string_table,
+                });
+            }
+            CMD_SIGNON_PACKET | CMD_PACKET => {
+                let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
+                let data = extract_demo_packet_data(raw)?;
+                bitwriter::for_each_message_filtered_slice_indexed_with_scratch(
+                    &data,
+                    &mut scratch,
+                    |kind| is_table_message(kind) || (frame.index >= first_full && is_stateful_message(kind)),
+                    |_, msg_type, payload| {
+                        let message = NetMessage { msg_type, payload: payload.to_vec() };
+                        events.push(if is_table_message(msg_type) {
+                            CheckpointScanEvent::TableMessage(message)
+                        } else {
+                            CheckpointScanEvent::StatefulMessage(message)
+                        });
+                        Ok(())
+                    },
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(events)
+}
+
+// Keep only the current command for each player. Delta packets must be
+// consumed in sequence, but their wire payloads never enter the startup stream.
+type CommandSeeds = BTreeMap<i32, (csgoproto::CMsgServerUserCmd, csgoproto::CsgoUserCmdPb)>;
+
+fn collect_command_seeds(seeds: &mut CommandSeeds, payload: &[u8]) -> Result<()> {
+    for cmd in csgoproto::CsvcMsgUserCommands::decode(payload)?.commands {
+        let slot = cmd.player_slot();
+        let baseline = if cmd.data().is_empty() {
+            let previous = seeds.get_mut(&slot).context("usercmd delta without seed")?;
+            if cmd.delta_data().is_empty() {
+                // A metadata-only update carries forward the last decoded input.
+                previous.0 = cmd;
+                continue;
+            }
+            Some(&previous.1)
+        } else {
+            None
+        };
+        let data = usercmd_delta::decode_server_command(baseline, &cmd).with_context(|| {
+            format!("invalid usercmd slot {slot} cmd {} tick {}", cmd.cmd_number(), cmd.server_tick_executed())
+        })?;
+        seeds.insert(slot, (cmd, data));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct TableFormat {
     pub(super) name: Option<String>,
@@ -67,12 +147,12 @@ impl Tables {
                     user_data_size_bits: format.user_data_size_bits(),
                     using_varint_bitcounts: format.using_varint_bitcounts(),
                 });
-                let data = if format.data_compressed() {
-                    snap::raw::Decoder::new().decompress_vec(format.string_data())?
-                } else {
-                    format.string_data().to_vec()
-                };
                 let count = format.num_entries();
+                let data = if format.data_compressed() {
+                    snap::raw::Decoder::new().decompress_vec(format.string_data())?.into()
+                } else {
+                    format.string_data.unwrap_or_default()
+                };
                 (self.formats.len() - 1, data, count)
             }
             45 => {
@@ -80,37 +160,26 @@ impl Tables {
                     csgoproto::CsvcMsgUpdateStringTable::decode(payload)?;
                 let id = update.table_id() as usize;
                 anyhow::ensure!(id < self.formats.len(), "unknown string-table update id");
-                (
-                    id,
-                    update.string_data().to_vec(),
-                    update.num_changed_entries(),
-                )
+                let count = update.num_changed_entries();
+                (id, update.string_data.unwrap_or_default(), count)
             }
             _ => return Ok(false),
         };
         let format = &self.formats[format_idx];
         let format_name = format.name.as_deref().unwrap_or("");
         let affects_baseline = format_name == "instancebaseline";
-        if !self
-            .snapshot
-            .tables
-            .iter()
-            .any(|t| t.table_name() == format_name)
-        {
-            self.snapshot
-                .tables
-                .push(csgoproto::c_demo_string_tables::TableT {
+        let tables = &mut self.snapshot.tables;
+        let table = match tables.iter().position(|t| t.table_name() == format_name) {
+            Some(index) => &mut tables[index],
+            None => {
+                tables.push(csgoproto::c_demo_string_tables::TableT {
                     table_name: format.name.clone(),
                     table_flags: format.flags,
                     ..Default::default()
                 });
-        }
-        let table = self
-            .snapshot
-            .tables
-            .iter_mut()
-            .find(|t| t.table_name() == format_name)
-            .unwrap();
+                tables.last_mut().unwrap()
+            }
+        };
         let mut reader = Bitreader::new(&data_owned);
         let mut index = -1i32;
         let mut history: Vec<String> = Vec::new();
@@ -210,8 +279,6 @@ pub(crate) struct CheckpointSnapshot {
     pub(crate) tables: Tables,
     pub(super) stateful_len: usize,
     pub(super) encoded_tables: std::sync::OnceLock<Vec<u8>>,
-    pub(super) decoded_baselines:
-        std::sync::OnceLock<ahash::AHashMap<u32, BTreeMap<SmallPath, Bits>>>,
 }
 
 impl CheckpointSnapshot {
@@ -227,59 +294,7 @@ impl CheckpointSnapshot {
             tables,
             stateful_len,
             encoded_tables: std::sync::OnceLock::new(),
-            decoded_baselines: std::sync::OnceLock::new(),
         }
-    }
-
-    fn decoded_class_baselines(
-        &self,
-        classes: &[Class],
-        qf: &QfMapper,
-        huf: &[(u8, u8)],
-    ) -> ahash::AHashMap<u32, BTreeMap<SmallPath, Bits>> {
-        self.decoded_baselines
-            .get_or_init(|| {
-                let mut decoded = ahash::AHashMap::new();
-                let mut paths_buf = Vec::new();
-                for table in &self.tables.snapshot.tables {
-                    if table.table_name() == "instancebaseline" {
-                        decoded.clear();
-                        for item in &table.items {
-                            let Ok(class_id) = item.str().parse::<u32>() else {
-                                continue;
-                            };
-                            let Some(class) = classes.get(class_id as usize) else {
-                                continue;
-                            };
-                            let data = item.data();
-                            if data.is_empty() {
-                                continue;
-                            }
-                            let mut baseline_entity = Entity {
-                                class: class_id,
-                                serial: 0,
-                                unknown: 0,
-                                values: BTreeMap::new(),
-                            };
-                            if update_with_paths(
-                                &mut Bitreader::new(data),
-                                data,
-                                &mut baseline_entity,
-                                &class.serializer,
-                                qf,
-                                huf,
-                                &mut paths_buf,
-                            )
-                            .is_ok()
-                            {
-                                decoded.insert(class_id, baseline_entity.values);
-                            }
-                        }
-                    }
-                }
-                decoded
-            })
-            .clone()
     }
 }
 
@@ -416,167 +431,34 @@ impl BoundaryBuilder {
         let mut tables = Tables::default();
         let mut checkpoints = BTreeMap::new();
         let mut stateful = Vec::new();
-        if scan_frames.len() >= 1024 {
-            use rayon::prelude::*;
-            let chunk_events: Vec<Vec<CheckpointScanEvent>> = scan_frames
-                .par_chunks(1024)
-                .map(|chunk| -> Result<Vec<CheckpointScanEvent>> {
-                    let mut decoder = snap::raw::Decoder::new();
-                    let mut decomp_buf = Vec::new();
-                    let mut events = Vec::new();
-                    for frame in chunk {
-                        match frame.cmd {
-                            CMD_STRING_TABLES => {
-                                let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
-                                events.push(CheckpointScanEvent::StringTables(
-                                    CDemoStringTables::decode(raw)?,
-                                ));
-                            }
-                            CMD_FULL_PACKET => {
-                                let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
-                                let full = CDemoFullPacket::decode(raw)?;
-                                events.push(CheckpointScanEvent::FullPacket {
-                                    frame_index: frame.index,
-                                    snapshot: full.string_table,
-                                });
-                            }
-                            CMD_SIGNON_PACKET | CMD_PACKET => {
-                                let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
-                                let packet_data = extract_demo_packet_data(raw)?;
-                                let after_first_full = frame.index >= first_full;
-                                bitwriter::for_each_message_filtered(
-                                    &packet_data,
-                                    |msg_type| {
-                                        matches!(msg_type, 44 | 45 | 51)
-                                            || (after_first_full
-                                                && matches!(
-                                                    msg_type,
-                                                    6 | 8
-                                                        | 9
-                                                        | 11
-                                                        | 12
-                                                        | 13
-                                                        | 43
-                                                        | 46
-                                                        | 50
-                                                        | 53
-                                                        | 54
-                                                        | 63
-                                                        | 75
-                                                ))
-                                    },
-                                    |msg_type, payload| {
-                                        let message = NetMessage { msg_type, payload };
-                                        if matches!(msg_type, 44 | 45 | 51) {
-                                            events.push(CheckpointScanEvent::TableMessage(message));
-                                        } else {
-                                            events
-                                                .push(CheckpointScanEvent::StatefulMessage(message));
-                                        }
-                                        Ok(())
-                                    },
-                                )?;
-                            }
-                            _ => {}
-                        }
-                    }
-                    Ok(events)
-                })
-                .collect::<Result<Vec<_>>>()?;
-
-            for chunk in chunk_events {
-                for event in chunk {
-                    match event {
-                        CheckpointScanEvent::StringTables(snapshot) => {
-                            tables.overlay(snapshot);
-                        }
-                        CheckpointScanEvent::FullPacket {
-                            frame_index,
-                            snapshot,
-                        } => {
-                            if let Some(snapshot) = snapshot {
-                                tables.overlay(snapshot);
-                            }
-                            if needed.is_none_or(|set| set.contains(&frame_index)) {
-                                checkpoints.insert(
-                                    frame_index,
-                                    CheckpointSnapshot::capture(
-                                        &mut tables, stateful.len(), frame_index == max_frame,
-                                    ),
-                                );
-                            }
-                        }
-                        CheckpointScanEvent::TableMessage(message) => {
-                            tables.message(&message)?;
-                        }
-                        CheckpointScanEvent::StatefulMessage(message) => {
-                            stateful.push(message);
-                        }
-                    }
-                }
-            }
+        // Decode chunks independently but replay every table mutation and
+        // stateful message in file order, including across chunk boundaries.
+        const CHUNK: usize = 1024;
+        let scan = |frames: &[crate::frame::FrameRef]| scan_checkpoint_chunk(demo, frames, first_full);
+        let chunks = if scan_frames.len() <= CHUNK {
+            vec![scan(scan_frames)?]
         } else {
-            let mut decoder = snap::raw::Decoder::new();
-            let mut decomp_buf = Vec::new();
-            for frame in scan_frames {
-                match frame.cmd {
-                    CMD_STRING_TABLES => {
-                        let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
-                        tables.overlay(CDemoStringTables::decode(raw)?);
+            use rayon::prelude::*;
+            scan_frames.par_chunks(CHUNK).map(scan).collect::<Result<Vec<_>>>()?
+        };
+        for event in chunks.into_iter().flatten() {
+            match event {
+                CheckpointScanEvent::StringTables(snapshot) => tables.overlay(snapshot),
+                CheckpointScanEvent::FullPacket { frame_index, snapshot } => {
+                    if let Some(snapshot) = snapshot {
+                        tables.overlay(snapshot);
                     }
-                    CMD_FULL_PACKET => {
-                        let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
-                        let full = CDemoFullPacket::decode(raw)?;
-                        if let Some(snapshot) = full.string_table {
-                            tables.overlay(snapshot);
-                        }
-                        if needed.is_none_or(|set| set.contains(&frame.index)) {
-                            checkpoints.insert(
-                                frame.index,
-                                CheckpointSnapshot::capture(
-                                    &mut tables, stateful.len(), frame.index == max_frame,
-                                ),
-                            );
-                        }
+                    if needed.is_none_or(|set| set.contains(&frame_index)) {
+                        checkpoints.insert(
+                            frame_index,
+                            CheckpointSnapshot::capture(&mut tables, stateful.len(), frame_index == max_frame),
+                        );
                     }
-                    CMD_SIGNON_PACKET | CMD_PACKET => {
-                        let raw = payload_into(demo, frame, &mut decoder, &mut decomp_buf)?;
-                        let packet_data = extract_demo_packet_data(raw)?;
-                        let after_first_full = frame.index >= first_full;
-                        bitwriter::for_each_message_filtered(
-                            &packet_data,
-                            |msg_type| {
-                                matches!(msg_type, 44 | 45 | 51)
-                                    || (after_first_full
-                                        && matches!(
-                                            msg_type,
-                                            6 | 8
-                                                | 9
-                                                | 11
-                                                | 12
-                                                | 13
-                                                | 43
-                                                | 46
-                                                | 50
-                                                | 53
-                                                | 54
-                                                | 63
-                                                | 75
-                                        ))
-                            },
-                            |msg_type, payload| {
-                                let message = NetMessage { msg_type, payload };
-                                if matches!(msg_type, 44 | 45 | 51) {
-                                    tables.message(&message)?;
-                                } else {
-                                    stateful.push(message);
-                                }
-                                Ok(())
-                            },
-                        )?;
-                    }
-                    _ => {}
                 }
+                CheckpointScanEvent::TableMessage(message) => {
+                    tables.message(&message)?;
+                }
+                CheckpointScanEvent::StatefulMessage(message) => stateful.push(message),
             }
         }
         builder.stateful = stateful;
@@ -601,7 +483,6 @@ impl BoundaryBuilder {
         if selected.checkpoint_tick >= start {
             return Ok(PreparedBoundary::PassThrough { plan: selected });
         }
-        let huf = self.huf;
         let ckpt = self
             .checkpoints
             .get(&selected.checkpoint_frame)
@@ -611,9 +492,9 @@ impl BoundaryBuilder {
         let mut preserved = self.stateful[..prefix_len].to_vec();
         let mut state = self.empty_state();
         state.tables(&table_state.snapshot);
-        state.decoded_class_baselines =
-            ckpt.decoded_class_baselines(&self.classes, &self.qf, huf);
+        let mut commands_by_slot = CommandSeeds::new();
         let mut last_tick_message = None;
+        let mut scratch = Vec::new();
         let mut decoder = snap::raw::Decoder::new();
         let mut decomp_buf = Vec::new();
         for frame in &idx.frames[selected.checkpoint_frame..=selected.body_last_frame] {
@@ -627,45 +508,42 @@ impl BoundaryBuilder {
             let checkpoint_packet;
             let packet_data: Cow<'_, [u8]> = if frame.cmd == CMD_FULL_PACKET {
                 let full = CDemoFullPacket::decode(raw)?;
-                if let Some(tables) = full.string_table {
-                    let owned = table_state.to_mut();
-                    owned.overlay(tables);
-                    state.tables(&owned.snapshot);
+                // The initial snapshot already includes the selected checkpoint.
+                // Leave it borrowed until a later packet changes the tables.
+                if frame.index != selected.checkpoint_frame {
+                    if let Some(tables) = full.string_table {
+                        let owned = table_state.to_mut();
+                        owned.overlay(tables);
+                        state.tables(&owned.snapshot);
+                    }
                 }
                 checkpoint_packet = full.packet.context("empty checkpoint")?;
                 Cow::Borrowed(checkpoint_packet.data())
             } else {
                 extract_demo_packet_data(raw)?
             };
-            bitwriter::for_each_message_filtered(
+            bitwriter::for_each_message_filtered_slice_indexed_with_scratch(
                 &packet_data,
-                |msg_type| {
-                    matches!(
-                        msg_type,
-                        4 | 6 | 8 | 9 | 11 | 12 | 13 | 43 | 44 | 45 | 46 | 50 | 51 | 53 | 54 | 55
-                            | 63 | 75 | 76
-                    )
-                },
-                |msg_type, payload| {
-                    match msg_type {
-                        76 => preserved.push(NetMessage { msg_type, payload }),
-                        55 => state
-                            .packet(&payload)
-                            .with_context(|| format!("source tick {}", frame.tick()))?,
-                        4 => last_tick_message = Some(NetMessage { msg_type, payload }),
-                        // Preserve stateful network channels; transient events/audio are excluded.
-                        44 | 45 | 51 => {
-                            let message = NetMessage { msg_type, payload };
-                            let owned = table_state.to_mut();
-                            if owned.message(&message)? {
-                                state.tables(&owned.snapshot);
-                            }
-                            preserved.push(message);
+                &mut scratch,
+                |kind| matches!(kind, 4 | 55 | 76) || is_table_message(kind) || is_stateful_message(kind),
+                |_, msg_type, payload| {
+                    if msg_type == 76 {
+                        return collect_command_seeds(&mut commands_by_slot, payload);
+                    }
+                    if msg_type == 55 {
+                        return state.packet(payload).with_context(|| format!("source tick {}", frame.tick()));
+                    }
+                    if is_table_message(msg_type) {
+                        let owned = table_state.to_mut();
+                        if owned.message_slice(msg_type, payload)? {
+                            state.tables(&owned.snapshot);
                         }
-                        6 | 8 | 9 | 11 | 12 | 13 | 43 | 46 | 50 | 53 | 54 | 63 | 75 => {
-                            preserved.push(NetMessage { msg_type, payload })
-                        }
-                        _ => {}
+                    }
+                    let message = NetMessage { msg_type, payload: payload.to_vec() };
+                    if msg_type == 4 {
+                        last_tick_message = Some(message);
+                    } else {
+                        preserved.push(message);
                     }
                     Ok(())
                 },
@@ -680,7 +558,7 @@ impl BoundaryBuilder {
                 entities: ahash::AHashMap::new(),
                 classes: &self.classes,
                 qf: &self.qf,
-                huf,
+                huf: self.huf,
                 baselines: std::mem::take(&mut state.baselines),
                 baseline_entries: std::mem::take(&mut state.baseline_entries),
                 alternate_baselines: BTreeMap::new(),
@@ -726,36 +604,6 @@ impl BoundaryBuilder {
         if let Some(tick) = last_tick_message.clone() {
             preserved.push(tick);
         }
-        let mut commands_by_slot: BTreeMap<
-            i32,
-            (csgoproto::CMsgServerUserCmd, csgoproto::CsgoUserCmdPb),
-        > = BTreeMap::new();
-        for message in preserved.iter().filter(|m| m.msg_type == 76) {
-            for cmd in csgoproto::CsvcMsgUserCommands::decode(message.payload.as_slice())?.commands
-            {
-                let slot = cmd.player_slot();
-                let mut data = if !cmd.data().is_empty() {
-                    csgoproto::CsgoUserCmdPb::decode(cmd.data())?
-                } else {
-                    commands_by_slot
-                        .get(&slot)
-                        .context("usercmd delta without seed")?
-                        .1
-                        .clone()
-                };
-                if !cmd.delta_data().is_empty() {
-                    data = usercmd_delta::apply_delta(&data, cmd.delta_data()).with_context(|| {
-                        format!(
-                            "unsupported usercmd delta slot {slot} cmd {} tick {} bytes {:02x?}",
-                            cmd.cmd_number(),
-                            cmd.server_tick_executed(),
-                            cmd.delta_data()
-                        )
-                    })?;
-                }
-                commands_by_slot.insert(slot, (cmd, data));
-            }
-        }
         let finalized_commands: Vec<csgoproto::CMsgServerUserCmd> = commands_by_slot
             .into_values()
             .map(|(mut cmd, data)| {
@@ -771,12 +619,15 @@ impl BoundaryBuilder {
             }
             .encode_to_vec(),
         }];
-        preserved.retain(|m| m.msg_type != 76);
         preserved.push(NetMessage {
             msg_type: 55,
             payload: encoded,
         });
-        preserved.extend(commands.clone());
+        let command_init_bytes = CDemoPacket {
+            data: Some(write_messages(&commands).into()),
+        }
+        .encode_to_vec();
+        preserved.extend(commands);
         let init_packet = CDemoPacket {
             data: Some(write_messages(&preserved).into()),
         };
@@ -837,11 +688,6 @@ impl BoundaryBuilder {
         } else {
             Vec::new()
         };
-
-        let command_init_bytes = CDemoPacket {
-            data: Some(write_messages(&commands).into()),
-        }
-        .encode_to_vec();
 
         let mut restore_pending = !state.alternate_baselines.is_empty();
         let mut patched_first_live_packet = None;
@@ -1009,4 +855,32 @@ impl BoundaryBuilder {
             }
         }
     }
+}
+
+#[test]
+fn streamed_command_seeds_keep_slots_and_metadata_separate() {
+    use csgoproto::{CMsgServerUserCmd, CsvcMsgUserCommands};
+    let seed = |slot| CMsgServerUserCmd {
+        player_slot: Some(slot),
+        data: Some(vec![0x48, 0].into()),
+        ..Default::default()
+    };
+    let delta = CMsgServerUserCmd {
+        player_slot: Some(1),
+        delta_data: Some(vec![0x48, 1].into()),
+        ..Default::default()
+    };
+    let metadata = CMsgServerUserCmd {
+        player_slot: Some(1),
+        cmd_number: Some(42),
+        ..Default::default()
+    };
+    let wire = |commands| CsvcMsgUserCommands { commands }.encode_to_vec();
+    let mut seeds = CommandSeeds::new();
+    assert!(collect_command_seeds(&mut seeds, &wire(vec![delta.clone()])).is_err());
+    collect_command_seeds(&mut seeds, &wire(vec![seed(1), seed(2)])).unwrap();
+    collect_command_seeds(&mut seeds, &wire(vec![delta, metadata])).unwrap();
+    assert_eq!(seeds[&1].0.cmd_number(), 42);
+    assert!(seeds[&1].1.left_hand_desired());
+    assert!(!seeds[&2].1.left_hand_desired());
 }

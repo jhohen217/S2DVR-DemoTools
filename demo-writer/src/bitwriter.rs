@@ -191,15 +191,6 @@ pub fn read_messages(data: &[u8]) -> anyhow::Result<Vec<NetMessage>> {
     Ok(out)
 }
 
-/// Stream a `CDemoPacket.data` blob, only allocating payloads for messages where `want(msg_type)` is true.
-pub fn for_each_message_filtered<W, F>(data: &[u8], want: W, mut f: F) -> anyhow::Result<()>
-where
-    W: FnMut(u32) -> bool,
-    F: FnMut(u32, Vec<u8>) -> anyhow::Result<()>,
-{
-    for_each_message_filtered_indexed(data, want, |_, msg_type, payload| f(msg_type, payload))
-}
-
 #[inline]
 pub(crate) fn skip_bits(bitreader: &mut parser::first_pass::read_bits::Bitreader<'_>, bits: usize) {
     let mut left = bits;
@@ -224,25 +215,6 @@ fn skip_bytes(bitreader: &mut parser::first_pass::read_bits::Bitreader<'_>, size
     );
     skip_bits(bitreader, need_bits);
     Ok(())
-}
-
-/// Stream a `CDemoPacket.data` blob with original message ordinals, skipping unwanted payloads without allocating.
-pub fn for_each_message_filtered_indexed<W, F>(
-    data: &[u8],
-    mut want: W,
-    mut f: F,
-) -> anyhow::Result<()>
-where
-    W: FnMut(u32) -> bool,
-    F: FnMut(usize, u32, Vec<u8>) -> anyhow::Result<()>,
-{
-    let mut scratch = Vec::new();
-    for_each_message_filtered_slice_indexed_with_scratch(
-        data,
-        &mut scratch,
-        &mut want,
-        |ordinal, msg_type, payload| f(ordinal, msg_type, payload.to_vec()),
-    )
 }
 
 /// Zero-allocation message stream iterator reusing caller `scratch` when payloads cross byte boundaries.
@@ -826,8 +798,8 @@ mod tests {
             .map(|m| (m.msg_type, m.payload))
             .collect();
         let mut got = Vec::new();
-        for_each_message_filtered(&encoded, |t| t == 207, |t, p| {
-            got.push((t, p));
+        for_each_message_filtered_slice_indexed_with_scratch(&encoded, &mut Vec::new(), |t| t == 207, |_, t, p| {
+            got.push((t, p.to_vec()));
             Ok(())
         })
         .unwrap();
@@ -1063,16 +1035,7 @@ mod tests {
         w.write_bytes(&[0xDD, 0xEE]);
         let stream = w.finish();
 
-        let mut expected = Vec::new();
-        for_each_message_filtered_indexed(
-            &stream,
-            |t| t == 207 || t == 55,
-            |ord, ty, p| {
-                expected.push((ord, ty, p));
-                Ok(())
-            },
-        )
-        .unwrap();
+        let expected = vec![(1, 207, vec![0xAA, 0xBB, 0xCC]), (2, 55, vec![0xDD, 0xEE])];
 
         let mut scratch = Vec::new();
         let mut got = Vec::new();

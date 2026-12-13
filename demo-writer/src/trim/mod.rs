@@ -45,6 +45,25 @@ impl Deref for DemoData {
     }
 }
 
+impl DemoData {
+    /// On Windows a cold mapping serializes page faults in the frame walks, even
+    /// when the file is cached. Fault independent 4 MiB regions in parallel with
+    /// the scan. Only use this for paths that already walk the whole recording.
+    pub(crate) fn scan_for_trim<T: Send>(&self, scan: impl FnOnce(&[u8]) -> Result<T> + Send) -> Result<T> {
+        #[cfg(windows)]
+        if let Self::Mapped(mapped) = self {
+            const CHUNK: usize = 4 * 1024 * 1024;
+            if mapped.len() >= 4 * CHUNK && !crate::in_batch_worker() && rayon::current_num_threads() >= 4 {
+                let warm = || mapped.par_chunks(CHUNK).for_each(|chunk| {
+                    std::hint::black_box(chunk.iter().step_by(4096).fold(0u8, |sum, byte| sum ^ byte));
+                });
+                return rayon::join(warm, || scan(mapped)).1;
+            }
+        }
+        scan(self)
+    }
+}
+
 /// Read in large contiguous chunks even when several archives share a disk. The
 /// first frame size is only an allocation hint, never a bound on stream length.
 pub fn read_zstd_demo(file: File) -> std::io::Result<Vec<u8>> {
@@ -428,21 +447,21 @@ pub fn trim_rounds_verified_with_source_data_and_upgrader(
     }
 
     let policies = canonical_trim_policies();
-    let loaded;
-    let demo = match source_bytes {
-        Some(bytes) => bytes,
-        None => {
-            loaded = map_demo(source)?;
-            &loaded
-        }
-    };
-    let (all_rounds, index, schema) = match round_events {
-        Some(events) => (
+    let resolve = |demo: &[u8]| match round_events {
+        Some(events) => Ok((
             rounds::build_rounds(events)?,
             DemoIndex::build(demo)?,
             BoundaryBuilder::new_schema_only(demo)?,
-        ),
-        None => resolve_trim_source(demo)?,
+        )),
+        None => resolve_trim_source(demo),
+    };
+    let loaded;
+    let (demo, (all_rounds, index, schema)) = match source_bytes {
+        Some(bytes) => (bytes, resolve(bytes)?),
+        None => {
+            loaded = map_demo(source)?;
+            (&loaded[..], loaded.scan_for_trim(resolve)?)
+        }
     };
     let windows: Vec<(i32, i32)> = requests
         .iter()

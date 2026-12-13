@@ -615,6 +615,59 @@ fn topology_vector_shrink_removes_nested_children_but_keeps_siblings() {
 }
 
 #[test]
+fn checkpoint_scan_preserves_order_across_parallel_chunks() {
+    let packet = |kind, byte| CDemoPacket {
+        data: Some(write_messages(&[NetMessage { msg_type: kind, payload: vec![byte] }]).into()),
+    }.encode_to_vec();
+    let full = |flags| CDemoFullPacket {
+        string_table: Some(CDemoStringTables {
+            tables: vec![csgoproto::c_demo_string_tables::TableT {
+                table_name: Some("example".into()),
+                table_flags: Some(flags),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }.encode_to_vec();
+    for padding in [0, 1021] {
+        let mut demo = MAGIC.to_vec();
+        demo.resize(HEADER_LEN, 0);
+        let mut push = |cmd, payload: &[u8]| {
+            demo.extend(frame_header(cmd, false, 1, payload.len() as u32));
+            demo.extend(payload);
+        };
+        push(CMD_SIGNON_PACKET, &packet(6, 0));
+        push(CMD_FULL_PACKET, &full(1));
+        for _ in 0..padding {
+            push(CMD_SYNC_TICK, &[]);
+        }
+        push(CMD_PACKET, &packet(6, 1));
+        push(CMD_PACKET, &packet(8, 2));
+        push(CMD_PACKET, &packet(55, 3));
+        push(CMD_FULL_PACKET, &full(2));
+        // An unreadable later packet must not be visited for these windows.
+        push(CMD_PACKET, &[0xff]);
+        let idx = index::DemoIndex::build(&demo).unwrap();
+        let needed = BTreeSet::from([1, 5 + padding]);
+        let schema = BoundaryBuilder {
+            classes: vec![], qf: QfMapper { idx: 0, map: Default::default() },
+            huf: &[], stateful: Vec::new(), checkpoints: BTreeMap::new(),
+        };
+        let builder = BoundaryBuilder::new_for_checkpoints_with_schema(
+            schema, &demo, &idx, Some(&needed),
+        ).unwrap();
+        let first = &builder.checkpoints[&1];
+        let last = &builder.checkpoints[&(5 + padding)];
+        assert_eq!((first.stateful_len, last.stateful_len), (0, 2));
+        assert_eq!(first.tables.snapshot.tables[0].table_flags, Some(1));
+        assert_eq!(last.tables.snapshot.tables[0].table_flags, Some(2));
+        let messages: Vec<_> = builder.stateful.iter().map(|m| (m.msg_type, m.payload[0])).collect();
+        assert_eq!(messages, [(6, 1), (8, 2)]);
+    }
+}
+
+#[test]
 fn empty_checkpoint_snapshot_preserves_signon_instancebaseline() {
     let classes = [];
     let qf = QfMapper {
