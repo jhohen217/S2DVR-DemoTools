@@ -45,7 +45,25 @@ Each operation adds its version, input SHA-256 and a summary. Ticks refer to tha
 - Map swaps and injected lights mark the copy edited. Light entries describe the donor, snapshot digest, target entity and injection points.
 - Synthetic inspections, switches, suppressions and general entity edits also set `synthetic_gameplay`. The collection writer keeps these clips browsable and excludes them from map and weapon totals.
 
-The demo header stores this history in length-delimited field 51005 as `S2EH`, byte `01` and UTF-8 JSON. Writers reject unreadable history or history over 512 KiB. The records summarize changes and cannot undo edits or authenticate a recording. They cannot reconstruct earlier edits to unstamped files. Read-only commands and pass-through copies add no operations.
+The demo header stores this history in length-delimited field 51005 as `S2EH`, byte `01` and UTF-8 JSON. Writers reject unreadable history or history over 512 KiB. These records describe operations. Undo data is stored separately. Read-only commands and pass-through copies add no operations.
+
+### Undo creative edits
+
+As of v1.8.0, the edited `.dem` contains everything needed to undo new creative edits. Keep the working copy if you need to make changes later. The writer also accepts these commands through `s2dvr-parser`.
+
+```powershell
+s2dvr-writer history edited.dem
+s2dvr-writer undo edited.dem -o previous.dem
+s2dvr-writer undo edited.dem --all -o clean.dem
+s2dvr-writer finalize edited.dem -o share.dem
+```
+
+- `history` reports the recorded operations and `undo_steps`. A zero count means the file has no current reversible chain. Undo reads the demo alone. A DuckDB or S2R entry carries only the history summary.
+- `undo` removes the most recent edit. Repeat it on the result to go farther back. `--all` reverses the consecutive creative edits in newest-first order. Each step checks the edited file and verifies the restored SHA-256 against the recorded input before publishing a new file. Existing paths are refused.
+- Map swaps, injected lights, inspection windows, switches, suppression and recorded entity edits are reversible. Trim, upgrade, map compatibility selection, repairs and finalization are boundaries. Finish these processing steps before creative work. For example, after trimming, upgrading and adding a light, undo returns the upgraded trim. Earlier edits recorded by v1.7.0 have no recovery data.
+- **Sharing a reversible file also shares the bytes that were replaced or suppressed.** Use `finalize` for a copy without DemoTools recovery patches. It keeps the visible history, map identity, edit labels and gameplay classification. This is not an anonymizer. Keep the working file separately.
+
+Each patch uses a length-delimited field 51006 at the end of `DEM_FileInfo`, with marker `S2RU`, byte `01`, a Zstandard-compressed reverse patch and SHA-256 of the file up to the digest. The writer compares frame bytes, copies unchanged ranges and stores original bytes from changed ranges. Space depends on the edit. Limits are 256 consecutive steps, 128 MiB per uncompressed patch and 64 MiB for the final FileInfo. If limits are exceeded the edit fails before publication. Third-party rewrites may remove or invalidate patches. Hashes detect damage and do not prove authorship.
 
 - Conversions request the compatible historical stock map by default when a mapping exists. Steam access and a Workshop download may be required. Use `--no-map-compat` on a file or folder conversion for the current map. Both modes retain the recording patch and build. For older conversions use `s2dvr-upgrade map-version converted.dem --source match.dem -o playback.dem`, then `s2dvr-upgrade verify playback.dem --map-compat`.
 - s2dvr-upgrade repair-inspects earlier-14201.dem -o repaired.dem recovers inspection starts from retained input history before map rewriting. Missing inputs and exact original poses cannot be inferred reliably. Conversion and trimming order can affect reconstructed poses.

@@ -21,34 +21,36 @@ pub struct Edit {
     pub version: String,
     pub input_sha256: String,
     pub details: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversible: bool,
+}
+
+fn creative(operation: &str) -> bool {
+    !matches!(
+        operation,
+        "trim" | "upgrade" | "repair_models" | "repair_inspects" | "map_version" | "finalize"
+    )
 }
 
 impl History {
+    pub fn undo_steps(&self) -> usize {
+        self.edits
+            .iter()
+            .rev()
+            .take_while(|e| e.reversible && creative(&e.operation))
+            .count()
+    }
     pub fn edited(&self) -> bool {
-        self.edits.iter().any(|e| {
-            !matches!(
-                e.operation.as_str(),
-                "trim" | "upgrade" | "repair_models" | "repair_inspects" | "map_version"
-            )
-        })
+        self.edits.iter().any(|e| creative(&e.operation))
     }
     pub fn synthetic(&self) -> bool {
         self.edits.iter().any(|e| {
-            !matches!(
-                e.operation.as_str(),
-                "trim"
-                    | "upgrade"
-                    | "repair_models"
-                    | "repair_inspects"
-                    | "map_version"
-                    | "map_swap"
-                    | "light_inject"
-            )
+            creative(&e.operation) && !matches!(e.operation.as_str(), "map_swap" | "light_inject")
         })
     }
     pub fn summary(&self) -> Value {
         json!({"source_sha256":self.source_sha256, "original_map":self.original_map, "edits":self.edits,
-            "edited":self.edited(), "synthetic_gameplay":self.synthetic()})
+            "undo_steps": self.undo_steps(), "edited":self.edited(), "synthetic_gameplay":self.synthetic()})
     }
 }
 
@@ -90,7 +92,13 @@ pub(crate) fn append_hashed(
             edits: Vec::new(),
         },
     };
+    let reversible = creative(operation);
+    ensure!(
+        !reversible || history.undo_steps() < crate::undo::MAX_STEPS,
+        "too many undo steps"
+    );
     history.edits.push(Edit {
+        reversible,
         operation: operation.into(),
         version: include_str!("../../VERSION").trim().into(),
         input_sha256: sha.to_owned(),
@@ -148,6 +156,9 @@ pub fn record(
         }
     }
     output.splice(start..end, encoded);
+    if creative(operation) {
+        crate::undo::attach(source, &mut output)?;
+    }
     Ok(output)
 }
 
@@ -191,7 +202,7 @@ pub(crate) fn record_chunks(
     }
     chunk.splice(..end, new);
     output.total_len = usize::try_from(output.total_len as i64 + delta)?;
-    Ok(())
+    crate::undo::attach_chunks(source, output)
 }
 
 #[cfg(test)]
@@ -242,6 +253,74 @@ mod tests {
         assert!(record(&lit, original, "map_swap", json!({})).is_err());
         Ok(())
     }
+    #[test]
+    fn reverse_stack_and_permanent_boundaries() -> Result<()> {
+        let original = demo();
+        let lit = record(&original, original.clone(), "light_inject", json!({}))?;
+        let swap = record(&lit, lit.clone(), "map_swap", json!({}))?;
+        let edited = record(&swap, swap.clone(), "weapon_inspect", json!({}))?;
+        assert_eq!(crate::undo::undo(&edited, false)?.0, swap);
+        assert_eq!(crate::undo::undo(&edited, true)?.0, original);
+        assert!(crate::undo::undo(&original, true).is_err());
+        let (shared, report) = crate::undo::finalize(&edited)?;
+        assert_eq!(report["removed_patches"], 3);
+        let log = read(&first_file_header_payload(&shared)?)?.unwrap();
+        assert!(log.synthetic() && log.edited());
+        assert_eq!(log.undo_steps(), 0);
+        assert!(!shared.windows(5).any(|w| w == b"S2RU\x01"));
+        assert!(crate::undo::undo(&shared, false).is_err());
+        let next = record(&shared, shared.clone(), "entity_edit", json!({}))?;
+        assert_eq!(crate::undo::undo(&next, true)?.0, shared);
+        let processed = record(&lit, lit.clone(), "repair_models", json!({}))?;
+        assert!(crate::undo::undo(&processed, true).is_err());
+        let legacy = record(&processed, processed.clone(), "light_inject", json!({}))?;
+        assert_eq!(crate::undo::undo(&legacy, true)?.0, processed);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_undo_never_returns_bytes() -> Result<()> {
+        let original = demo();
+        let edited = record(&original, original.clone(), "map_swap", json!({}))?;
+        for i in [8, 12, 16, edited.len() - 36, edited.len() - 1] {
+            let mut bad = edited.clone();
+            bad[i] ^= 1;
+            assert!(crate::undo::undo(&bad, true).is_err());
+        }
+        assert!(crate::undo::undo(&edited[..edited.len() - 1], false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn chunked_edits_preserve_compressed_trailers_and_unknown_fields() -> Result<()> {
+        let mut original = demo();
+        let at = u32::from_le_bytes(original[8..12].try_into()?) as usize;
+        original.truncate(at);
+        let extra = pb_pack_bytes(51007, b"keep this");
+        original.extend(encode_frame(66, 0, &extra)?);
+        let idx = crate::index::DemoIndex::build(&original)?;
+        let mut out = crate::Stage6ChunkedOutput {
+            header: original[..16].try_into()?,
+            chunks: vec![
+                original[16..at].to_vec(),
+                original[at..].to_vec(),
+                Vec::new(),
+            ],
+            total_len: original.len(),
+        };
+        record_chunks(&original, &idx, &mut out, json!({}))?;
+        let size = out.total_len;
+        let edited = out.into_bytes();
+        assert_eq!(size, edited.len());
+        assert_eq!(crate::undo::undo(&edited, true)?.0, original);
+        let shared = crate::undo::finalize(&edited)?.0;
+        assert_eq!(
+            demo_frames(&shared)?.last().unwrap().decoded_payload()?,
+            extra
+        );
+        Ok(())
+    }
+
     #[test]
     fn invalid_or_oversize_history_is_not_discarded() {
         let raw = pb_pack_bytes(TAG, b"unknown");

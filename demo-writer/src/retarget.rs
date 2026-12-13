@@ -311,6 +311,7 @@ pub fn retarget(
     file.write_all(&(file_info_offset as u32).to_le_bytes())?;
     file.write_all(&(spawn_groups_offset as u32).to_le_bytes())?;
     file.flush()?;
+    let offset = crate::undo::attach_file(demo, file)?;
     file.sync_all()?;
 
     if replace {

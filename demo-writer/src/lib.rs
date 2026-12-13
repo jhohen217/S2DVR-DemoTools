@@ -5,6 +5,7 @@ mod boundary;
 mod cli;
 mod frame;
 pub mod history;
+pub mod undo;
 mod index;
 pub mod maps;
 mod plan;

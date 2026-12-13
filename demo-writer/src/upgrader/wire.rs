@@ -84,7 +84,7 @@ where
             }
             2 => {
                 let sz = read_varint(data, &mut pos)? as usize;
-                ensure!(pos + sz <= data.len(), "truncated length-delimited field");
+                ensure!(sz <= data.len() - pos, "truncated length-delimited field");
                 let s = &data[pos..pos + sz];
                 pos += sz;
                 PbValue::Bytes(s)
@@ -308,7 +308,7 @@ pub fn demo_frames<'a>(demo: &'a [u8]) -> Result<Vec<RawFrame<'a>>> {
         let cmd_raw = read_varint(demo, &mut pos)?;
         let tick_raw = read_varint(demo, &mut pos)?;
         let sz = read_varint(demo, &mut pos)? as usize;
-        ensure!(pos + sz <= demo.len(), "truncated demo frame at {offset}");
+        ensure!(sz <= demo.len() - pos, "truncated demo frame at {offset}");
         let payload = &demo[pos..pos + sz];
         pos += sz;
         out.push(RawFrame {

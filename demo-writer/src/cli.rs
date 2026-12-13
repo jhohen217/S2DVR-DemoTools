@@ -31,6 +31,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show edit history and the number of consecutive undoable edits.
+    History { demo: PathBuf },
+    /// Strip embedded recovery bytes from a sharing copy. Keep its edit log.
+    Finalize {
+        demo: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Restore the last creative edit, or the whole reversible chain, to a new file.
+    Undo {
+        demo: PathBuf,
+        #[arg(long)]
+        all: bool,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Experimental same-schema static light snapshots and transfers.
     #[command(subcommand)]
     Light(light_cli::Command),
@@ -1355,6 +1371,7 @@ fn cmd_suppress(
     file.write_all(&(file_info_offset.unwrap_or(0) as u32).to_le_bytes())?;
     file.write_all(&(spawn_groups_offset.unwrap_or(0) as u32).to_le_bytes())?;
     file.flush()?;
+    crate::undo::attach_file(&demo, file)?;
     file.sync_all()?;
     if force {
         temp.persist(output)?;
@@ -3079,6 +3096,22 @@ fn edit_new_demo<T: serde::Serialize>(
 pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
     let cli = Cli::parse_from(args);
     match &cli.command {
+        Command::History { demo } => {
+            let data = map_demo(demo)?;
+            let header = crate::upgrader::wire::first_file_header_payload(&data)?;
+            let summary = crate::history::read(&header)?.map(|h| h.summary()).unwrap_or_else(||
+                serde_json::json!({"edits":[],"undo_steps":0,"edited":false,"synthetic_gameplay":false}));
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+            Ok(())
+        }
+        Command::Finalize { demo, output } => {
+            let data = map_demo(demo)?;
+            edit_new_demo(Some(output), || crate::undo::finalize(&data))
+        }
+        Command::Undo { demo, all, output } => {
+            let data = map_demo(demo)?;
+            edit_new_demo(Some(output), || crate::undo::undo(&data, *all))
+        }
         Command::Light(command) => light_cli::run(command),
         Command::WeaponInspect { demo, entity, list, tick, duration_ticks, inspect_frames, fps, lead_in_ticks, output } => {
             let source = map_demo(demo)?;

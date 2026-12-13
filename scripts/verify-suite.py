@@ -81,7 +81,36 @@ def main():
                     or meta["source_sha256"] != prior["source_sha256"] or meta["original_map"] != prior["original_map"]
                     or meta["edited"] != edited or meta["synthetic_gameplay"] != synthetic):
                 raise RuntimeError(f"Incorrect edit history after {operation}")
+            depth = prior["undo_steps"] + 1 if edited else 0
+            if meta["undo_steps"] != depth or read_json(writer, "history", dst)["undo_steps"] != depth:
+                raise RuntimeError(f"Incorrect undo depth after {operation}")
+            if depth:
+                name = "undo-" + Path(dst).name
+                report = read_json(writer, "undo", dst, "-o", name)
+                if (digest(folder / name) != digest(folder / src) or report["undone"] != [operation]
+                        or report["sha256"] != digest(folder / src).hex().upper()):
+                    raise RuntimeError(f"Incorrect undo after {operation}")
             return meta
+
+        def shared_frames(name):
+            # Finalizing removes just the recovery fields from the trailer.
+            shared = "shared-" + name
+            read_json(writer, "finalize", name, "-o", shared)
+            hist = read_json(parser_exe, "history", shared)
+            if hist["undo_steps"] or not hist["edited"] or hist["edits"][-1]["type"] != "finalize":
+                raise RuntimeError("Shared copy lost its edit label or retained undo")
+            return split_header(folder / shared)[1]
+
+        def baseline_frames(name):
+            # An older writer can preserve an existing patch from its input
+            # even though it never generates one for its own new edit.
+            with (folder / name).open("rb") as f:
+                f.seek(8)
+                offset = int.from_bytes(f.read(4), "little")
+                f.seek(offset)
+                if b"S2RU\x01" in f.read():
+                    return shared_frames(name)
+            return split_header(folder / name)[1]
 
         def verify_demo(name):
             run(writer, "verify", name)
@@ -99,7 +128,7 @@ def main():
                 other = f"{prefix}-{name}"
                 if read_json(tool, *argv, "-o", other) != report or (
                         digest(folder / other) != expected if prefix == "alias" else
-                        split_header(folder / other)[1] != split_header(folder / name)[1]):
+                        baseline_frames(other) != shared_frames(name)):
                     raise RuntimeError(f"{name} differs for {tool}")
             verify_demo(name)
             check_history(argv[1], name, argv[0].replace("-", "_"), True, True)
@@ -200,7 +229,7 @@ def main():
             if end >= 5:
                 frame_args = [*request, "--tick", str(start + 4), "--inspect-frames", f"4:{end}", "--fps", "64"]
                 run(writer, *frame_args, "-o", "window.dem")
-                if split_header(folder / "window.dem")[1] != split_header(folder / "direct.dem")[1]:
+                if shared_frames("window.dem") != shared_frames("direct.dem"):
                     raise RuntimeError("Normal inspect lead-in differs from the direct edit")
                 report = compare_edit("fast.dem", *frame_args, "--lead-in-ticks", "2")[0]
                 capture = report["capture"]
@@ -254,6 +283,23 @@ def main():
                         raise RuntimeError("Light hierarchy was not remapped")
                 elif left != right:
                     raise RuntimeError(f'Injected light differs at {left["path"]}')
+        if args.check_map:
+            first = "lit.dem" if args.light else "combined.dem"
+            run(writer, "retarget", first, "--map", target, "-o", "chain.dem")
+            history = read_json(writer, "history", "chain.dem")
+            result = read_json(parser_exe, "undo", "chain.dem", "--all", "-o", "clean.dem")
+            expected = ["map_swap", "light_inject"] if args.light else ["map_swap"]
+            if (result["undone"] != expected or history["undo_steps"] != len(expected)
+                    or digest(folder / "clean.dem") != digest(folder / "combined.dem")):
+                raise RuntimeError("Undo all did not restore the clean clip")
+            shared_frames("chain.dem")
+            bad = bytearray((folder / "chain.dem").read_bytes())
+            bad[-1] ^= 1
+            (folder / "corrupt.dem").write_bytes(bad)
+            for src in ("corrupt.dem", "shared-chain.dem", "combined.dem"):
+                if (subprocess.run([writer, "undo", src, "--all", "-o", "invalid.dem"],
+                                   cwd=folder, capture_output=True).returncode == 0 or (folder / "invalid.dem").exists()):
+                    raise RuntimeError(f"Incorrectly allowed undo of {src}")
         outputs = ["combined.dem", "writer.dem", "converted.dem", "receipt/candidate.dem"]
         # Exercise the binary pipe with both a legacy clip and a verified pass-through.
         for name in ("raw.dem", "converted.dem"):
