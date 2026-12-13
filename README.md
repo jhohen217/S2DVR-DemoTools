@@ -22,7 +22,7 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 | s2dvr-writer | Native trimming, inspection, verification and experimental light transfers |
 | s2dvr-upgrade | 14155 conversion, batch upgrades, Workshop mapping and recovery of inspection data from earlier 14201 conversions |
 
-The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
+The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. Round discovery and parser checks skip the compressed contents of animation headers and animation data. They cannot detect corruption confined to those payloads. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
 ## Switch weapons in a replay
 
@@ -109,7 +109,7 @@ To compare catalog writes and replay generation with an earlier parser, install 
 python scripts/verify-storage.py .\clips --baseline C:\previous\s2dvr-parser.exe
 ```
 
-The standalone parser tests in `src/parser` use a local `test_demo.dem` fixture with SHA-256 `84a1a4191302bdd2a3bbb5a727842093744b1fb1a228aeec630369e44b622cb2`. Run `cargo test --locked --lib` from that directory with the fixture present. The recording is excluded from releases.
+The Windows build with `-Test` runs parser tests that need no recording. Three additional suites in `src/parser` use a local `test_demo.dem` fixture with SHA-256 `84a1a4191302bdd2a3bbb5a727842093744b1fb1a228aeec630369e44b622cb2`. Run `cargo test --locked --lib` from that directory with the fixture present. The recording is excluded from releases.
 
 The optional collection browser builds with `cargo build --release --locked -p collection_browser --bin s2dvr-browser`. The optional DemoWriter inventory audit and generated-body restore experiments require `--features demo-writer/research`. The standard tools omit those experiments. Run `cargo test --locked -p demo-writer --lib --features research` to exercise them. The older S2R fixture generators are [archived in the original fork](https://github.com/jhohen217/demoparser/tree/ff9e156fca420ed93c6c0165c7fa6f303d8b5cb0/src/demoparser_rust/src/bin). Keep frozen reader fixtures separate from current writer output.
 

@@ -2629,21 +2629,6 @@ fn execute_batch_clip(
     Ok(log)
 }
 
-fn resolve_trim_source(demo: &[u8]) -> Result<(Vec<rounds::Round>, DemoIndex, boundary::BoundaryBuilder)> {
-    let (all_res, index_and_schema_res) = rayon::join(
-        || rounds::parse_rounds(demo),
-        || -> Result<(DemoIndex, boundary::BoundaryBuilder)> {
-            Ok((
-                DemoIndex::build(demo)?,
-                boundary::BoundaryBuilder::new_schema_only(demo)?,
-            ))
-        },
-    );
-    let all = all_res?;
-    let (demo_index, schema) = index_and_schema_res?;
-    Ok((all, demo_index, schema))
-}
-
 fn cmd_trim_many(args: &TrimArgs, list: &str, upgrader: Option<crate::upgrader::UpgraderContext>) -> Result<()> {
     let requested = parse_round_list(list)?;
     let output_directory = args
@@ -2666,7 +2651,7 @@ fn cmd_trim_many(args: &TrimArgs, list: &str, upgrader: Option<crate::upgrader::
         "resolving {} requested rounds (one full parse of the source demo)...",
         requested.len()
     );
-    let (all, demo_index, schema) = resolve_trim_source(&demo)?;
+    let (all, demo_index, schema) = trim::resolve_trim_source(&demo)?;
     let files = requested.len().min(rayon::current_num_threads());
     let upgrader = upgrader.map(|ctx| ctx.for_concurrent_files(files));
     eprintln!(
@@ -2784,7 +2769,7 @@ fn run_trim_with_context(args: &TrimArgs, upgrader: Option<crate::upgrader::Upgr
         };
         let started = Instant::now();
         eprintln!("resolving rounds (full parse of the source demo)...");
-        let (all, index, schema) = resolve_trim_source(&demo)?;
+        let (all, index, schema) = trim::resolve_trim_source(&demo)?;
         eprintln!(
             "  {} rounds in {:.1}s",
             all.len(),

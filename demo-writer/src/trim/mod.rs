@@ -370,6 +370,21 @@ pub fn trim_rounds_verified_with_source_data(
     )
 }
 
+pub(crate) fn resolve_trim_source(demo: &[u8]) -> Result<(Vec<rounds::Round>, DemoIndex, BoundaryBuilder)> {
+    let (all_res, index_and_schema_res) = rayon::join(
+        || rounds::parse_rounds(demo),
+        || -> Result<(DemoIndex, BoundaryBuilder)> {
+            Ok((
+                DemoIndex::build(demo)?,
+                BoundaryBuilder::new_schema_only(demo)?,
+            ))
+        },
+    );
+    let all = all_res?;
+    let (demo_index, schema) = index_and_schema_res?;
+    Ok((all, demo_index, schema))
+}
+
 /// Reuse round events and optionally fuse in-memory AG2 upgrading before clip verification and
 /// publication, avoiding post-trim disk re-reads and re-hashes. Optional `round_parse_checks`
 /// overrides `options.parse_check` per request index.
@@ -427,19 +442,7 @@ pub fn trim_rounds_verified_with_source_data_and_upgrader(
             DemoIndex::build(demo)?,
             BoundaryBuilder::new_schema_only(demo)?,
         ),
-        None => {
-            let (rounds_res, index_and_schema_res) = rayon::join(
-                || rounds::parse_rounds(demo),
-                || -> Result<(DemoIndex, BoundaryBuilder)> {
-                    Ok((
-                        DemoIndex::build(demo)?,
-                        BoundaryBuilder::new_schema_only(demo)?,
-                    ))
-                },
-            );
-            let (index, schema) = index_and_schema_res?;
-            (rounds_res?, index, schema)
-        }
+        None => resolve_trim_source(demo)?,
     };
     let windows: Vec<(i32, i32)> = requests
         .iter()

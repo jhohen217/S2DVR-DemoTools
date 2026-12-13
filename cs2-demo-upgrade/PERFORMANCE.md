@@ -23,6 +23,8 @@ To reproduce with two 2.x builds, use a new output directory and the same live r
 python scripts/compare_releases.py old.exe new.exe train.dem holdout comparison --same-target --round 12 --runs 3 --threads 16
 ~~~
 
+To focus on trimming, append `--cases trim many combined`. Each invocation uses a fresh output folder. With `--same-target` the script compares the names and SHA-256 hashes of every output on every trial, outside the timed section. It retains the final outputs and the timing log.
+
 ## Historical 1.2.4 comparison
 
 Measured on Windows with an Intel Core i9-9900K, 16 logical processors and warm local storage. Each value is median elapsed seconds from launching the CLI through its exit. Lower is faster. Conversion includes file I/O, JSON progress and, where enabled, each implementation’s built-in verification. The two targets use different verification routines and produce different protocols.

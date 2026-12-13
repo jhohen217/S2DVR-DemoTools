@@ -287,7 +287,7 @@ pub(crate) fn shared_huffman_table() -> &'static Vec<(u8, u8)> {
 }
 
 /// Resolving rounds costs a full parse of the source demo — by far the most expensive step
-/// in a trim. Only the four round events and the props they need are requested.
+/// in a trim. Only the six round events and the props they need are requested.
 pub fn parse_rounds(demo: &[u8]) -> Result<Vec<Round>> {
     parse_rounds_with_animation_recipes(demo, false)
 }

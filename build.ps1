@@ -30,6 +30,10 @@ try {
         Copy-Item -LiteralPath $localConfig -Destination $configDest -Force
     }
     if ($Test) {
+        # Only these three suites require the unpublished test_demo.dem.
+        Invoke-ToolCargo @('test','--locked','--lib','-p','parser','--',
+            '--skip','e2e_test::','--skip','parse_demo::cut_recording_tests::',
+            '--skip','parse_demo::needed_observer_parity_tests::')
         Invoke-ToolCargo @('test','--locked','--lib','-p','demo-writer','--features','research')
         Invoke-ToolCargo @('test','--locked','-p','cs2-demo-upgrade','-p','cs2-demo-upgrade-core','-p','extract-ref','-p','cs2-demo-upgrade-wasm')
         # Keep the same host build dependencies as the shipped tools. Otherwise

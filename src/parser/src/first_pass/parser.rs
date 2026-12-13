@@ -104,15 +104,92 @@ pub struct Frame {
     pub demo_cmd: EDemoCommands,
 }
 
+impl Frame {
+    #[inline]
+    pub(crate) fn read(bytes: &[u8], ptr: &mut usize) -> Result<Self, DemoParserError> {
+        let frame_starts_at = *ptr;
+        let cmd = read_varint(bytes, ptr)?;
+        let tick = read_varint(bytes, ptr)? as i32;
+        let size = read_varint(bytes, ptr)? as usize;
+        let compressed = EDemoCommands::DemIsCompressed as u32;
+        Ok(Self {
+            frame_starts_at,
+            tick,
+            size,
+            is_compressed: cmd & compressed != 0,
+            demo_cmd: demo_cmd_type_from_int((cmd & !compressed) as i32)?,
+        })
+    }
+
+    // Both animation record types are opaque to the parser. Tick transitions
+    // still run, and the writer copies the original wire bytes independently.
+    #[inline]
+    pub(crate) fn is_animation(&self) -> bool {
+        matches!(self.demo_cmd, EDemoCommands::DemAnimationData | EDemoCommands::DemAnimationHeader)
+    }
+
+    #[inline]
+    pub(crate) fn payload<'b>(&self, bytes: &'b [u8], start: usize) -> Option<&'b [u8]> {
+        bytes.get(start..start.checked_add(self.size)?)
+    }
+
+    #[inline]
+    pub(crate) fn decode<'b>(&self, bytes: &'b [u8], buf: &'b mut Vec<u8>) -> Result<&'b [u8], DemoParserError> {
+        if !self.is_compressed {
+            return Ok(bytes);
+        }
+        FirstPassParser::resize_if_needed(buf, decompress_len(bytes))?;
+        let len = SnapDecoder::new().decompress(bytes, buf)
+            .map_err(|e| DemoParserError::DecompressionFailure(e.to_string()))?;
+        Ok(&buf[..len])
+    }
+}
+
+#[test]
+fn frame_payload_can_end_at_eof_and_borrows_uncompressed_bytes() {
+    let bytes = [7, 0xff, 0xff, 0xff, 0xff, 0x0f, 2, 11, 12];
+    let mut ptr = 0;
+    let frame = Frame::read(&bytes, &mut ptr).unwrap();
+    assert_eq!(frame.tick, -1);
+    assert_eq!(frame.demo_cmd, EDemoCommands::DemPacket);
+    assert!(!frame.is_animation());
+    let payload = frame.payload(&bytes, ptr).unwrap();
+    assert_eq!(payload, &[11, 12]);
+    assert_eq!(frame.decode(payload, &mut vec![]).unwrap().as_ptr(), payload.as_ptr());
+    assert!(frame.payload(&bytes[..8], ptr).is_none());
+    assert!(frame.payload(&bytes, usize::MAX).is_none());
+}
+
+#[test]
+fn compressed_animation_frames_leave_next_packet_aligned() {
+    let packed = snap::raw::Encoder::new().compress_vec(b"packet").unwrap();
+    let mut bytes = vec![80, 1, 2, 0, 0, 81, 2, 1, 0, 71, 3, packed.len() as u8];
+    bytes.extend(packed);
+    let mut ptr = 0;
+    for tick in 1..=2 {
+        let frame = Frame::read(&bytes, &mut ptr).unwrap();
+        assert!(frame.is_compressed && frame.is_animation());
+        assert_eq!(frame.tick, tick);
+        ptr += frame.size;
+    }
+    let packet = Frame::read(&bytes, &mut ptr).unwrap();
+    assert!(!packet.is_animation());
+    assert_eq!(packet.tick, 3);
+    let payload = packet.payload(&bytes, ptr).unwrap();
+    let mut buf = Vec::new();
+    assert_eq!(packet.decode(payload, &mut buf).unwrap(), b"packet");
+    assert!(packet.decode(&[0x80], &mut buf).is_err());
+}
+
 impl<'a> FirstPassParser<'a> {
     pub fn parse_header_only(&mut self, demo_bytes: &'a [u8]) -> Result<AHashMap<String, String>, DemoParserError> {
         self.ptr = header_end(demo_bytes)?;
         let frame = self.read_frame(demo_bytes)?;
-        let bytes = self.slice_packet_bytes(demo_bytes, frame.size)?;
+        let bytes = frame.payload(demo_bytes, self.ptr).ok_or(DemoParserError::MalformedMessage)?;
         if frame.demo_cmd != EDemoCommands::DemFileHeader {
             return Err(DemoParserError::MalformedMessage);
         }
-        self.parse_header(bytes)?;
+        self.parse_header(frame.decode(bytes, &mut Vec::new())?)?;
         Ok(self.header.clone())
     }
     pub fn parse_demo(&mut self, demo_bytes: &'a [u8], exit_early: bool) -> Result<FirstPassOutput<'_>, DemoParserError> {
@@ -133,14 +210,14 @@ impl<'a> FirstPassParser<'a> {
                 Err(DemoParserError::OutOfBytesError) => break,
                 Err(e) => return Err(e),
             };
-            if frame.demo_cmd == EDemoCommands::DemAnimationData
+            if frame.is_animation()
                 || (frame.demo_cmd == EDemoCommands::DemPacket && !self.anim_context.is_enabled()) {
                 self.ptr += frame.size;
                 continue;
             }
-            let bytes = match self.slice_packet_bytes(demo_bytes, frame.size) {
-                Ok(b) => b,
-                Err(_) => {
+            let bytes = match frame.payload(demo_bytes, self.ptr) {
+                Some(b) => b,
+                None => {
                     if matches!(frame.demo_cmd, EDemoCommands::DemPacket | EDemoCommands::DemSignonPacket
                         | EDemoCommands::DemFullPacket | EDemoCommands::DemStringTables) {
                         self.anim_context.mark_unavailable(frame.tick);
@@ -149,7 +226,7 @@ impl<'a> FirstPassParser<'a> {
                     continue;
                 }
             };
-            let bytes = self.decompress_if_needed(&mut reuseable_buffer, bytes, &frame)?;
+            let bytes = frame.decode(bytes, &mut reuseable_buffer)?;
             self.ptr += frame.size;
             if frame.demo_cmd == EDemoCommands::DemPacket {
                 // The first pass normally skips packet entity work. The AG2 context
@@ -185,43 +262,11 @@ impl<'a> FirstPassParser<'a> {
         Ok(())
     }
     fn read_frame(&mut self, demo_bytes: &[u8]) -> Result<Frame, DemoParserError> {
-        let frame_starts_at = self.ptr;
-        let cmd = read_varint(demo_bytes, &mut self.ptr)?;
-        let tick = read_varint(demo_bytes, &mut self.ptr)?;
-        let size = read_varint(demo_bytes, &mut self.ptr)?;
-        self.tick = tick as i32;
+        let frame = Frame::read(demo_bytes, &mut self.ptr)?;
+        self.tick = frame.tick;
+        Ok(frame)
+    }
 
-        let msg_type = cmd & !64;
-        let is_compressed = (cmd & 64) == 64;
-        let demo_cmd = demo_cmd_type_from_int(msg_type as i32)?;
-
-        Ok(Frame {
-            size: size as usize,
-            frame_starts_at,
-            is_compressed,
-            demo_cmd,
-            tick: self.tick,
-        })
-    }
-    fn slice_packet_bytes(&mut self, demo_bytes: &'a [u8], frame_size: usize) -> Result<&'a [u8], DemoParserError> {
-        let Some(end) = self.ptr.checked_add(frame_size) else { return Err(DemoParserError::MalformedMessage); };
-        if end > demo_bytes.len() {
-            return Err(DemoParserError::MalformedMessage);
-        }
-        Ok(&demo_bytes[self.ptr..end])
-    }
-    fn decompress_if_needed<'b>(&mut self, buf: &'b mut Vec<u8>, possibly_uncompressed_bytes: &'b [u8], frame: &Frame) -> Result<&'b [u8], DemoParserError> {
-        match frame.is_compressed {
-            true => {
-                FirstPassParser::resize_if_needed(buf, decompress_len(possibly_uncompressed_bytes))?;
-                match SnapDecoder::new().decompress(possibly_uncompressed_bytes, buf) {
-                    Ok(idx) => Ok(&buf[..idx]),
-                    Err(e) => return Err(DemoParserError::DecompressionFailure(format!("{}", e))),
-                }
-            }
-            false => Ok(possibly_uncompressed_bytes),
-        }
-    }
     pub fn resize_if_needed(buf: &mut Vec<u8>, needed_len: Result<usize, snap::Error>) -> Result<(), DemoParserError> {
         match needed_len {
             Ok(len) => {

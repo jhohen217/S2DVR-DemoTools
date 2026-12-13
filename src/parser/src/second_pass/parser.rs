@@ -4,11 +4,9 @@ use crate::first_pass::parser::HEADER_ENDS_AT_BYTE;
 use crate::first_pass::parser_settings::FirstPassParser;
 use crate::first_pass::prop_controller::PropController;
 use crate::first_pass::prop_controller::*;
-use crate::first_pass::read_bits::read_varint;
 use crate::first_pass::read_bits::Bitreader;
 use crate::first_pass::read_bits::DemoParserError;
 use crate::first_pass::stringtables::apply_full_packet_string_tables;
-use crate::maps::demo_cmd_type_from_int;
 use crate::second_pass::audio::AudioEvent;
 use crate::second_pass::smoke_voxels::SmokeVoxelTrack;
 use crate::second_pass::collect_data::ProjectileRecord;
@@ -30,8 +28,6 @@ use csgoproto::CsvcMsgUserCommands;
 use csgoproto::CsvcMsgVoiceData;
 use csgoproto::EDemoCommands::*;
 use prost::Message;
-use snap::raw::decompress_len;
-use snap::raw::Decoder as SnapDecoder;
 
 use super::usercmd_delta::decode_server_command;
 use super::variants::{InputHistory, UserCmdSubtickMove};
@@ -115,18 +111,18 @@ impl<'a> SecondPassParser<'a> {
                 Err(e) => return Err(e),
             };
             self.current_demo_frame_offset = frame.frame_starts_at as u64;
-            if frame.demo_cmd == DemAnimationData || frame.demo_cmd == DemSendTables {
+            if frame.is_animation() || frame.demo_cmd == DemSendTables {
                 self.ptr += frame.size as usize;
                 continue;
             }
-            let bytes = match self.slice_packet_bytes(demo_bytes, frame.size) {
-                Ok(b) => b,
-                Err(_) => {
+            let bytes = match frame.payload(demo_bytes, self.ptr) {
+                Some(b) => b,
+                None => {
                     self.ptr += frame.size;
                     continue;
                 }
             };
-            let bytes = self.decompress_if_needed(&mut buf, bytes, &frame)?;
+            let bytes = frame.decode(bytes, &mut buf)?;
             self.ptr += frame.size;
 
             let ok = match frame.demo_cmd {
@@ -207,60 +203,20 @@ impl<'a> SecondPassParser<'a> {
         return Ok(false);
     }
     fn read_frame(&mut self, demo_bytes: &[u8]) -> Result<Frame, DemoParserError> {
-        let frame_starts_at = self.ptr;
-        let cmd = read_varint(demo_bytes, &mut self.ptr)?;
-        let tick = read_varint(demo_bytes, &mut self.ptr)?;
-        let size = read_varint(demo_bytes, &mut self.ptr)?;
-        let tick = tick as i32;
-        if tick != self.tick {
+        let frame = Frame::read(demo_bytes, &mut self.ptr)?;
+        if frame.tick != self.tick {
             self.ag2_recipes.flush_tick(self.tick);
             self.model_transforms.flush_tick(self.tick);
             self.smoke_voxels.flush_tick(self.tick);
             self.infernos.flush_tick(self.tick);
             self.world_entities.flush_tick(self.tick);
         }
-        self.tick = tick;
+        self.tick = frame.tick;
+        Ok(frame)
+    }
 
-        let msg_type = cmd & !64;
-        let is_compressed = (cmd & 64) == 64;
-        let demo_cmd = demo_cmd_type_from_int(msg_type as i32)?;
-
-        Ok(Frame {
-            size: size as usize,
-            frame_starts_at,
-            is_compressed,
-            demo_cmd,
-            tick: self.tick,
-        })
-    }
-    fn slice_packet_bytes(&mut self, demo_bytes: &'a [u8], frame_size: usize) -> Result<&'a [u8], DemoParserError> {
-        if self.ptr + frame_size as usize >= demo_bytes.len() {
-            return Err(DemoParserError::MalformedMessage);
-        }
-        Ok(&demo_bytes[self.ptr..self.ptr + frame_size])
-    }
-    fn decompress_if_needed<'b>(&mut self, buf: &'b mut Vec<u8>, possibly_uncompressed_bytes: &'b [u8], frame: &Frame) -> Result<&'b [u8], DemoParserError> {
-        match frame.is_compressed {
-            true => {
-                FirstPassParser::resize_if_needed(buf, decompress_len(possibly_uncompressed_bytes))?;
-                match SnapDecoder::new().decompress(possibly_uncompressed_bytes, buf) {
-                    Ok(idx) => Ok(&buf[..idx]),
-                    Err(e) => return Err(DemoParserError::DecompressionFailure(format!("{}", e))),
-                }
-            }
-            false => Ok(possibly_uncompressed_bytes),
-        }
-    }
     pub fn resize_if_needed(buf: &mut Vec<u8>, needed_len: Result<usize, snap::Error>) -> Result<(), DemoParserError> {
-        match needed_len {
-            Ok(len) => {
-                if buf.len() < len {
-                    buf.resize(len, 0)
-                }
-            }
-            Err(e) => return Err(DemoParserError::DecompressionFailure(e.to_string())),
-        };
-        Ok(())
+        FirstPassParser::resize_if_needed(buf, needed_len)
     }
 
     pub fn parse_packet(&mut self, bytes: &[u8], buf: &mut Vec<u8>) -> Result<(), DemoParserError> {
