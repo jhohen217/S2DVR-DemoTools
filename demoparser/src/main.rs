@@ -294,12 +294,13 @@ async fn main() -> Result<()> {
         // Check any stats
         println!("\n--- Kill Collection Processing Complete ---");
         println!(
-            "Total Collections Found [+{} ACES][+{} QUAD][+{} TRIPLE][+{} MULTI][+{} DOUBLE]",
+            "Total Collections Found [+{} ACES][+{} QUAD][+{} TRIPLE][+{} MULTI][+{} DOUBLE][+{} SINGLE]",
             batch_results.total_aces,
             batch_results.total_quads,
             batch_results.total_triples,
             batch_results.total_multis,
-            batch_results.total_doubles
+            batch_results.total_doubles,
+            batch_results.total_singles
         );
     }
 

@@ -40,6 +40,7 @@ pub struct ParserConfig {
     pub pad_ticks: i32,
     pub skip_buy_time: bool,
     pub track_all_players: bool,
+    pub grenade_trajectory_mode: u8,
     pub aces: bool,
     pub quads: bool,
     pub triples: bool,
@@ -233,6 +234,11 @@ impl AppConfig {
             process_tick_data: Self::parse_bool(parser_section, "process_tick_data", true)?,
             pad_ticks: Self::parse_i32(parser_section, "PadTicks", 0)?,
             track_all_players: Self::parse_bool(parser_section, "TrackAllPlayers", true)?,
+            grenade_trajectory_mode: parser_section
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("grenade_trajectory_mode"))
+                .and_then(|(_, value)| value.parse().ok())
+                .unwrap_or(1),
             aces: Self::parse_bool(parser_section, "ReplayAces", legacy_aces)?,
             quads: Self::parse_bool(parser_section, "ReplayQuads", legacy_quads)?,
             triples: Self::parse_bool(parser_section, "ReplayTriples", legacy_triples)?,
@@ -494,6 +500,7 @@ ParserOutput = C:\demofetch\DiscordBot\parsed
 process_tick_data=true
 PadTicks = 0
 TrackAllPlayers = 1
+grenade_trajectory_mode = 2
 Aces = true
 Quads = false
 
@@ -505,6 +512,7 @@ batch_size = 32
         assert_eq!(config.parser.process_tick_data, true);
         assert_eq!(config.parser.pad_ticks, 0);
         assert_eq!(config.parser.track_all_players, true);
+        assert_eq!(config.parser.grenade_trajectory_mode, 2);
         assert_eq!(config.parser.aces, true);
         assert_eq!(config.parser.quads, false);
         assert_eq!(config.downloader.batch_size, 32);
@@ -526,6 +534,7 @@ batch_size = 32
 "#;
 
         let config = AppConfig::parse_ini_content(content).unwrap();
+        assert_eq!(config.parser.grenade_trajectory_mode, 1);
         assert!(config.is_collection_type_enabled("ACE"));
         assert!(!config.is_collection_type_enabled("QUAD"));
         assert!(config.is_collection_type_enabled("TRIPLE"));

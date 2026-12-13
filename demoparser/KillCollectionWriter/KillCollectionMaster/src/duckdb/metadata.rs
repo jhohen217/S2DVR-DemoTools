@@ -35,36 +35,18 @@ pub fn update_manifest_info(
     collection_type: &str,
     folder: &str,
 ) -> DuckResult<()> {
-    let (total_collections, total_demos, unique_steam_ids): (i64, i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COUNT(DISTINCT demo_name), COUNT(DISTINCT steam_id)
-         FROM kill_collections WHERE type = ?",
-        params![collection_type],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-
-    // Preserve existing demo_base_path
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO manifest_info (type, folder, demo_base_path) VALUES (?, ?, '')",
-        params![collection_type, folder],
-    );
-
-    let now = chrono::Utc::now().to_rfc3339();
-
+    // Keep an existing source directory and propagate any insertion error.
     conn.execute(
-        "UPDATE manifest_info SET 
-            total_demos = ?, 
-            total_collections = ?, 
-            unique_steam_ids = ?,
-            last_updated = ?
-            WHERE type = ? AND folder = ?",
-        params![
-            total_demos,
-            total_collections,
-            unique_steam_ids,
-            &now,
-            collection_type,
-            folder,
-        ],
+        "INSERT INTO manifest_info
+            (type, folder, total_collections, total_demos, unique_steam_ids, demo_base_path, last_updated)
+         SELECT ?, ?, COUNT(*), COUNT(DISTINCT demo_name), COUNT(DISTINCT steam_id), '', ?
+         FROM kill_collections WHERE type = ?
+         ON CONFLICT (type, folder) DO UPDATE SET
+            total_collections = excluded.total_collections,
+            total_demos = excluded.total_demos,
+            unique_steam_ids = excluded.unique_steam_ids,
+            last_updated = excluded.last_updated",
+        params![collection_type, folder, chrono::Utc::now().to_rfc3339(), collection_type],
     )?;
 
     Ok(())

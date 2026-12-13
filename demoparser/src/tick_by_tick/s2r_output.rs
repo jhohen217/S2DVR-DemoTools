@@ -351,6 +351,8 @@ struct CosmeticCatalog {
     // Alive frames are written in the same order used to intern their signatures.
     frame_indexes: Vec<(u32, u32)>,
     alive_counts: Vec<u16>,
+    min_tick: i32,
+    max_tick: i32,
     weapon_indexes: HashMap<WeaponCosmeticKey, u32>,
     glove_indexes: HashMap<GloveCosmeticKey, u32>,
     weapon_signatures: Vec<Option<WeaponCosmeticSignature>>,
@@ -364,6 +366,8 @@ impl CosmeticCatalog {
         Self {
             frame_indexes: Vec::new(),
             alive_counts: Vec::new(),
+            min_tick: i32::MAX,
+            max_tick: i32::MIN,
             weapon_indexes: HashMap::new(),
             glove_indexes: HashMap::new(),
             weapon_signatures: vec![None],
@@ -387,7 +391,13 @@ impl CosmeticCatalog {
                 let mut last_weapon = None;
                 let mut last_glove = None;
                 let (mut weapon, mut glove) = (0, 0);
-                for record in records.iter().filter(|record| record.alive > 0) {
+                for record in records {
+                    // Dead players still contribute to the recorded playback window.
+                    catalog.min_tick = catalog.min_tick.min(record.tick);
+                    catalog.max_tick = catalog.max_tick.max(record.tick);
+                    if record.alive == 0 {
+                        continue;
+                    }
                     let current = record.weapon_cosmetic.as_ref();
                     if !same_weapon(last_weapon, current) {
                         weapon = catalog.intern_weapon(current);
@@ -2964,18 +2974,11 @@ fn write_replay_s2r_inner(
     }
 
     // ── Tick range ─────────────────────────────────────────────────────────────
-    let mut min_tick = i32::MAX;
-    let mut max_tick = i32::MIN;
-    for records in grouped_records.values() {
-        for r in records {
-            if r.tick < min_tick {
-                min_tick = r.tick;
-            }
-            if r.tick > max_tick {
-                max_tick = r.tick;
-            }
-        }
-    }
+    // Build cosmetic signatures before metadata, as the catalog is stored in
+    // that JSON block and frame indexes refer to it below.
+    let cosmetic_catalog =
+        CosmeticCatalog::from_records(&sorted_steamids, grouped_records, weapon_entities)?;
+    let (mut min_tick, mut max_tick) = (cosmetic_catalog.min_tick, cosmetic_catalog.max_tick);
     if min_tick == i32::MAX || max_tick == i32::MIN {
         return Err(anyhow!(
             "No tick data found for collection {}",
@@ -2990,11 +2993,6 @@ fn write_replay_s2r_inner(
         max_tick = last;
     }
     let tick_count = (max_tick - min_tick + 1) as u32;
-
-    // Build cosmetic signatures before metadata, as the catalog is stored in
-    // that JSON block and frame indexes refer to it below.
-    let cosmetic_catalog =
-        CosmeticCatalog::from_records(&sorted_steamids, grouped_records, weapon_entities)?;
 
     // ── Build variable-length sections ahead of time to compute offsets ───────
     let mut metadata: serde_json::Value = if let Some(collection) = collection {
@@ -4679,6 +4677,18 @@ mod tests {
         bytes[AUDIO_OFFSET_HEADER_BYTE..AUDIO_OFFSET_HEADER_BYTE + 4]
             .copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(audio_block_from_s2r_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn playback_bounds_include_dead_and_out_of_order_records() {
+        let frames = [(25, 1), (30, 0), (10, 0), (20, 1)]
+            .into_iter().map(|(tick, alive)| TickRecord { tick, alive, ..Default::default() })
+            .collect();
+        let records = HashMap::from([(1, frames)]);
+        let catalog = CosmeticCatalog::from_records(&[1], &records, &[]).unwrap();
+        assert_eq!((catalog.min_tick, catalog.max_tick), (10, 30));
+        assert_eq!(catalog.alive_counts, [2]);
+        assert_eq!(catalog.frame_indexes.len(), 2);
     }
 
     #[test]

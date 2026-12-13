@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use dashmap::DashMap;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -115,104 +116,71 @@ pub fn recalculate_duckdb_metadata(
     duckdb_files: &HashSet<PathBuf>,
     master_file_lock: &Arc<DashMap<PathBuf, Arc<Mutex<()>>>>,
 ) -> Result<()> {
-    recalculate_duckdb_metadata_with_connections(duckdb_files, master_file_lock, &DuckDBConnections::default())
+    finalize_duckdb_writes(duckdb_files, master_file_lock, HashMap::new())
 }
+
+// Each database uses its own DuckDB worker threads. Bound parallelism even when
+// importing many folders, and respect the parser pool's lower thread limit.
+const MAX_PARALLEL_CATALOGS: usize = 3;
+pub(crate) type CatalogConnections = HashMap<PathBuf, DuckDBConnections>;
 
 pub(crate) fn finalize_duckdb_writes(
     duckdb_files: &HashSet<PathBuf>,
     master_file_lock: &Arc<DashMap<PathBuf, Arc<Mutex<()>>>>,
-    connections: DuckDBConnections,
+    mut connections: CatalogConnections,
 ) -> Result<()> {
-    let metadata = recalculate_duckdb_metadata_with_connections(duckdb_files, master_file_lock, &connections);
-    let checkpoint = connections.checkpoint_and_close();
-    match (metadata, checkpoint) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(anyhow::anyhow!("DuckDB checkpoint failed: {error}")),
-        (Err(metadata), Err(checkpoint)) => Err(anyhow::anyhow!(
-            "{metadata}; DuckDB checkpoint also failed: {checkpoint}"
-        )),
-    }
-}
-
-fn recalculate_duckdb_metadata_with_connections(
-    duckdb_files: &HashSet<PathBuf>,
-    master_file_lock: &Arc<DashMap<PathBuf, Arc<Mutex<()>>>>,
-    connections: &DuckDBConnections,
-) -> Result<()> {
-    if duckdb_files.is_empty() {
-        return Ok(());
-    }
-
     use crate::crash_logger;
 
-    crash_logger::log_info(&format!(
-        "Recalculating metadata for {} DuckDB files...",
-        duckdb_files.len()
-    ));
-    println!(
-        "Recalculating metadata for {} DuckDB files...",
-        duckdb_files.len()
-    );
+    if !duckdb_files.is_empty() {
+        let message = format!("Recalculating metadata for {} DuckDB files...", duckdb_files.len());
+        crash_logger::log_info(&message);
+        println!("{message}");
+    }
+    for path in duckdb_files {
+        connections.entry(path.clone()).or_default();
+    }
 
+    // Include handles from failed writes. Checkpoint every open database even
+    // when metadata for this or a different partition could not be refreshed.
+    let mut jobs = connections.into_iter();
     let mut errors = Vec::new();
-
-    for duckdb_path in duckdb_files {
-        let filename = duckdb_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("<invalid filename>");
-        let Some((collection_type, folder)) = duckdb_identity(duckdb_path) else {
-            let error_msg = format!(
-                "Cannot recover collection type and folder from DuckDB filename: {}",
-                duckdb_path.display()
-            );
-            crash_logger::log_error(&error_msg);
-            errors.push(error_msg);
-            continue;
-        };
-
-        crash_logger::log_debug(&format!("Metadata recalc START: {}", filename));
-
-        // Lock the DuckDB file for thread-safe metadata recalculation
-        let entry = master_file_lock
-            .entry(duckdb_path.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(())));
-        let lock = Arc::clone(entry.value());
-        let _guard = lock.lock().unwrap_or_else(|error| error.into_inner());
-
-        let writer = DuckDBWriter::new(duckdb_path.to_str().unwrap(), &collection_type, &folder);
-
-        let result = if let Some(conn) = connections.get(duckdb_path) {
-            writer.recalculate_metadata_on(conn).map_err(Into::into)
-        } else {
-            writer.recalculate_metadata()
-        };
-
-        match result {
-            Ok(_) => {
-                println!("  ✓ Metadata updated: {}", filename);
-                crash_logger::log_debug(&format!("Metadata recalc SUCCESS: {}", filename));
+    while jobs.len() > 0 {
+        let batch: Vec<_> = jobs.by_ref().take(MAX_PARALLEL_CATALOGS).collect();
+        let results: Vec<_> = batch.into_par_iter().map(|(path, db)| {
+            let lock = Arc::clone(master_file_lock.entry(path.clone()).or_default().value());
+            let _guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+            let mut failures = Vec::new();
+            if duckdb_files.contains(&path) {
+                if let Err(error) = refresh_catalog(&path, &db) {
+                    failures.push(format!("Failed to update metadata for {}: {error}", path.display()));
+                }
             }
-            Err(e) => {
-                let error_msg = format!("Failed to update metadata for {}: {}", filename, e);
-                eprintln!("  ✗ {}", error_msg);
-                crash_logger::log_error(&error_msg);
-                errors.push(error_msg);
+            if let Err(error) = db.checkpoint_and_close() {
+                failures.push(format!("DuckDB checkpoint failed: {error}"));
             }
-        }
+            failures
+        }).collect();
+        errors.extend(results.into_iter().flatten());
     }
-
     if !errors.is_empty() {
-        let summary = format!(
-            "Metadata recalculation failed for {} database(s): {}",
-            errors.len(),
-            errors.join("; ")
-        );
+        let summary = errors.join("; ");
         crash_logger::log_error(&summary);
-        return Err(anyhow::anyhow!(summary));
+        anyhow::bail!("{summary}");
     }
+    Ok(())
+}
 
+fn refresh_catalog(path: &Path, db: &DuckDBConnections) -> Result<()> {
+    let (collection_type, folder) = duckdb_identity(path).ok_or_else(|| {
+        anyhow::anyhow!("Cannot recover collection type and folder from {}", path.display())
+    })?;
+    let writer = DuckDBWriter::new(&path.to_string_lossy(), &collection_type, &folder);
+    if let Some(conn) = db.get(path) {
+        writer.recalculate_metadata_on(conn)?;
+    } else {
+        writer.recalculate_metadata().map_err(|error| anyhow::anyhow!("{error}"))?;
+    }
+    println!("  ✓ Metadata updated: {}", path.display());
     Ok(())
 }
 
@@ -274,7 +242,7 @@ pub fn write_buffered_collections_to_duckdb(
         config,
         master_file_lock,
         touched_duckdb_files,
-        &Mutex::new(DuckDBConnections::default()),
+        &Mutex::new(CatalogConnections::default()),
         progress_callback,
     )
 }
@@ -285,7 +253,7 @@ pub(crate) fn write_buffered_collections_in_run(
     config: &AppConfig,
     master_file_lock: &Arc<DashMap<PathBuf, Arc<Mutex<()>>>>,
     touched_duckdb_files: &Mutex<HashSet<PathBuf>>,
-    connections: &Mutex<DuckDBConnections>,
+    connections: &Mutex<CatalogConnections>,
     progress_callback: Option<&dyn Fn(usize, usize)>,
 ) -> Result<()> {
     if buffer.is_empty() {
@@ -306,56 +274,40 @@ pub(crate) fn write_buffered_collections_in_run(
 
     // Get grouped collections from buffer
     let grouped_collections = buffer.get_grouped_collections();
-    let mut grouped_assets = buffer.get_grouped_assets();
-
+    let grouped_assets = buffer.get_grouped_assets();
     let total_groups = grouped_collections.len();
     let mut groups_processed = 0;
+    let mut jobs = grouped_collections.into_iter();
+    while jobs.len() > 0 {
+        let batch: Vec<_> = jobs.by_ref().take(MAX_PARALLEL_CATALOGS).collect();
+        let results: Vec<_> = batch.into_par_iter().map(|(key, collections)| -> Result<()> {
+            let (collection_type, folder) = &key;
+            let path = config::storage::database_path(&config.paths.parser_output, collection_type, folder);
+            let writer = MasterWriter::new(&path.to_string_lossy(), collection_type, folder)?;
+            let sources = grouped_demo_sources.get(&key).map(Vec::as_slice).unwrap_or_default();
+            let assets = grouped_assets.get(&key).map(Vec::as_slice).unwrap_or_default();
 
-    // Write each group to DuckDB
-    for ((collection_type, folder), collections) in grouped_collections {
-        let master_path = config::storage::database_path(&config.paths.parser_output, &collection_type, &folder);
-
-        let master_writer =
-            MasterWriter::new(&master_path.to_string_lossy(), &collection_type, &folder)?;
-
-        // Get lock for this master file
-        let entry = master_file_lock
-            .entry(master_path.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(())));
-        let lock = Arc::clone(entry.value());
-
-        // Write all collections for this type/folder to DuckDB
-        println!(
-            "  Writing {} {} collections to DuckDB: {}_{}...",
-            collections.len(),
-            collection_type,
-            collection_type,
-            folder
-        );
-        let sources = grouped_demo_sources
-            .get(&(collection_type.clone(), folder.clone()))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let assets = grouped_assets
-            .remove(&(collection_type.clone(), folder.clone()))
-            .unwrap_or_default();
-        master_writer.write_collections_with_assets_in_run(
-            &collections,
-            sources,
-            &assets,
-            Some(&lock),
-            &mut connections.lock().expect("DuckDB connections poisoned"),
-        )?;
-
-        // Keep successful partitions in finalization even if a later partition fails.
-        touched_duckdb_files
-            .lock()
-            .expect("touched DuckDB set poisoned")
-            .insert(master_path);
-
-        groups_processed += 1;
-        if let Some(callback) = progress_callback {
-            callback(groups_processed, total_groups);
+            // Hold the file lock from checkout through return, including on error.
+            // The shared map lock never spans a database operation.
+            let lock = Arc::clone(master_file_lock.entry(path.clone()).or_default().value());
+            let _guard = lock.lock().expect("DuckDB file lock poisoned");
+            let mut db = connections.lock().expect("DuckDB connections poisoned")
+                .remove(&path).unwrap_or_default();
+            let result = writer.write_collections_with_assets_in_run(
+                &collections, sources, assets, None, &mut db,
+            );
+            connections.lock().expect("DuckDB connections poisoned").insert(path.clone(), db);
+            result?;
+            touched_duckdb_files.lock().expect("touched DuckDB set poisoned").insert(path);
+            Ok(())
+        }).collect();
+        // Progress callbacks run on the caller, including for single-threaded GUIs.
+        for result in results {
+            result?;
+            groups_processed += 1;
+            if let Some(callback) = progress_callback {
+                callback(groups_processed, total_groups);
+            }
         }
     }
 
@@ -371,8 +323,10 @@ pub fn write_buffered_assets_to_duckdb(
     master_file_lock: &Arc<DashMap<PathBuf, Arc<Mutex<()>>>>,
     progress_callback: Option<&dyn Fn(usize, usize)>,
 ) -> Result<()> {
-    let grouped_collections = buffer.get_grouped_collections();
-    let mut grouped_assets = buffer.get_grouped_assets();
+    use interface::models::tick_asset::AssetFormat;
+
+    let mut grouped_collections = buffer.get_grouped_collections();
+    let grouped_assets = buffer.get_grouped_assets();
     let mut groups: HashSet<(String, String)> = grouped_assets.keys().cloned().collect();
     groups.extend(grouped_demo_sources.keys().cloned());
     if groups.is_empty() {
@@ -383,21 +337,13 @@ pub fn write_buffered_assets_to_duckdb(
     }
 
     let total_groups = groups.len();
-    for (index, (collection_type, folder)) in groups.into_iter().enumerate() {
-        let master_path = config::storage::database_path(&config.paths.parser_output, &collection_type, &folder);
-        let master_writer =
-            MasterWriter::new(&master_path.to_string_lossy(), &collection_type, &folder)?;
-        let entry = master_file_lock
-            .entry(master_path)
-            .or_insert_with(|| Arc::new(Mutex::new(())));
-        let lock = Arc::clone(entry.value());
-        let sources = grouped_demo_sources
-            .get(&(collection_type.clone(), folder.clone()))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let assets = grouped_assets
-            .remove(&(collection_type.clone(), folder.clone()))
-            .unwrap_or_default();
+    for (index, key) in groups.into_iter().enumerate() {
+        let (collection_type, folder) = &key;
+        let path = config::storage::database_path(&config.paths.parser_output, collection_type, folder);
+        let master_writer = MasterWriter::new(&path.to_string_lossy(), collection_type, folder)?;
+        let lock = Arc::clone(master_file_lock.entry(path).or_default().value());
+        let sources = grouped_demo_sources.get(&key).map(Vec::as_slice).unwrap_or_default();
+        let assets = grouped_assets.get(&key).map(Vec::as_slice).unwrap_or_default();
         println!(
             "  Repairing {}_{}: {} provenance rows, {} replay assets",
             collection_type,
@@ -405,9 +351,16 @@ pub fn write_buffered_assets_to_duckdb(
             sources.len(),
             assets.len()
         );
-        let timelines: Vec<_> = grouped_collections.get(&(collection_type.clone(), folder.clone())).into_iter().flatten()
-            .filter(|c| assets.iter().any(|a| a.format == interface::models::tick_asset::AssetFormat::Dem && a.format_version == crate::round_replay::LOCAL_DEM_VERSION && a.collection_num == c.collection_num && crate::normalized_demo_identity(&a.demo_name) == crate::normalized_demo_identity(&c.demo_name))).cloned().collect();
-        master_writer.repair_catalog_assets_with_timeline(sources, &assets, &timelines, Some(&lock))?;
+        let local_demos: HashSet<_> = assets.iter()
+            .filter(|asset| asset.format == AssetFormat::Dem
+                && asset.format_version == crate::round_replay::LOCAL_DEM_VERSION)
+            .map(|asset| (asset.collection_num, crate::normalized_demo_identity(&asset.demo_name)))
+            .collect();
+        let mut timelines = grouped_collections.remove(&key).unwrap_or_default();
+        timelines.retain(|row| !local_demos.is_empty() && local_demos.contains(
+            &(row.collection_num, crate::normalized_demo_identity(&row.demo_name))
+        ));
+        master_writer.repair_catalog_assets_with_timeline(sources, assets, &timelines, Some(&lock))?;
         if let Some(callback) = progress_callback {
             callback(index + 1, total_groups);
         }
@@ -439,9 +392,27 @@ mod tests {
         let database = directory.path().join("ACE_folder_name.duckdb");
         std::fs::write(&database, b"not a DuckDB database").unwrap();
 
-        let databases = HashSet::from([database]);
-        let locks = Arc::new(DashMap::new());
+        let good = directory.path().join("DOUBLE_folder_name.duckdb");
+        let writer = DuckDBWriter::new(&good.to_string_lossy(), "DOUBLE", "folder_name");
+        let mut db = DuckDBConnections::default();
+        db.get_or_open(&writer).unwrap().execute_batch(
+            "INSERT INTO manifest_info (type, folder, total_demos, demo_base_path)
+             VALUES ('DOUBLE', 'folder_name', 99, 'saved/path')",
+        ).unwrap();
 
-        assert!(recalculate_duckdb_metadata(&databases, &locks).is_err());
+        let databases = HashSet::from([database, good.clone()]);
+        let locks = Arc::new(DashMap::new());
+        let handles = HashMap::from([(good.clone(), db)]);
+        let error = finalize_duckdb_writes(&databases, &locks, handles).unwrap_err();
+        assert!(error.to_string().contains("ACE_folder_name.duckdb"));
+
+        // A failing sibling must not prevent metadata or checkpoint on a healthy file.
+        assert!(!good.with_extension("duckdb.wal").exists());
+        let conn = duckdb::Connection::open(good).unwrap();
+        let row: (i32, String) = conn.query_row(
+            "SELECT total_demos, demo_base_path FROM manifest_info", [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(row, (0, "saved/path".to_owned()));
     }
 }

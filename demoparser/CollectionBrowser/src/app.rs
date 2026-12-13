@@ -358,6 +358,7 @@ impl Application for BrowserApp {
                         pad_ticks: 0,
                         skip_buy_time: true,
                         track_all_players: true,
+                        grenade_trajectory_mode: saved_parser.map_or(1, |c| c.grenade_trajectory_mode),
                         aces: if force_all_types {
                             true
                         } else {

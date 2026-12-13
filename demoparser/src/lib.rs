@@ -148,7 +148,28 @@ pub struct BatchResults {
     pub total_triples: usize,
     pub total_multis: usize,
     pub total_doubles: usize,
+    pub total_singles: usize,
     pub errors: Vec<(PathBuf, String)>,
+}
+
+impl BatchResults {
+    fn new(start_time: Instant) -> Self {
+        Self {
+            start_time,
+            total_aces: 0,
+            total_quads: 0,
+            total_triples: 0,
+            total_multis: 0,
+            total_doubles: 0,
+            total_singles: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    fn collection_count(&self) -> usize {
+        self.total_aces + self.total_quads + self.total_triples
+            + self.total_multis + self.total_doubles + self.total_singles
+    }
 }
 
 struct RunCacheCleanup;
@@ -296,15 +317,7 @@ where
             elapsed: run_started.elapsed().as_secs_f64(),
         });
         return Ok((
-            BatchResults {
-                start_time: run_started,
-                total_aces: 0,
-                total_quads: 0,
-                total_triples: 0,
-                total_multis: 0,
-                total_doubles: 0,
-                errors: Vec::new(),
-            },
+            BatchResults::new(run_started),
             Vec::new(),
         ));
     }
@@ -342,15 +355,7 @@ where
             elapsed: run_started.elapsed().as_secs_f64(),
         });
         return Ok((
-            BatchResults {
-                start_time: run_started,
-                total_aces: 0,
-                total_quads: 0,
-                total_triples: 0,
-                total_multis: 0,
-                total_doubles: 0,
-                errors: Vec::new(),
-            },
+            BatchResults::new(run_started),
             Vec::new(),
         ));
     }
@@ -596,18 +601,10 @@ where
     });
 
     let start_time = run_started;
-    let mut batch_results = BatchResults {
-        start_time,
-        total_aces: 0,
-        total_quads: 0,
-        total_triples: 0,
-        total_multis: 0,
-        total_doubles: 0,
-        errors: Vec::new(),
-    };
+    let mut batch_results = BatchResults::new(start_time);
     let mut tbt_results = Vec::new();
     let duckdb_connections = Arc::new(Mutex::new(
-        kill_collection_master::duckdb::DuckDBConnections::default(),
+        crate::batch_processor::CatalogConnections::default(),
     ));
     let master_file_lock = Arc::new(DashMap::new());
 
@@ -874,15 +871,7 @@ where
                         let mut batch_tbt_data_list = Vec::new();
 
                         // Temporary batch results for this task
-                        let mut local_batch_results = BatchResults {
-                            start_time: Instant::now(), // unused
-                            total_aces: 0,
-                            total_quads: 0,
-                            total_triples: 0,
-                            total_multis: 0,
-                            total_doubles: 0,
-                            errors: Vec::new(),
-                        };
+                        let mut local_batch_results = BatchResults::new(Instant::now());
 
                         let source_paths = batch_process_results.iter()
                             .map(|(materialized, original, _)| (materialized.clone(), original.clone()))
@@ -1145,11 +1134,7 @@ where
                         cleanup_decompressed_files(&batch_decompressed_files)?;
 
                         // Log batch completion
-                        let total_collections = local_batch_results.total_aces
-                            + local_batch_results.total_quads
-                            + local_batch_results.total_triples
-                            + local_batch_results.total_multis
-                            + local_batch_results.total_doubles;
+                        let total_collections = local_batch_results.collection_count();
                         crash_logger::log_batch_end(
                             batch_idx + 1,
                             total_collections,
@@ -1232,6 +1217,8 @@ where
         batch_results.total_triples += local_batch_results.total_triples;
         batch_results.total_multis += local_batch_results.total_multis;
         batch_results.total_doubles += local_batch_results.total_doubles;
+        batch_results.total_singles += local_batch_results.total_singles;
+        let collections_count = local_batch_results.collection_count();
         batch_results.errors.extend(local_batch_results.errors);
         tbt_results.extend(local_tbt_vec);
 
@@ -1245,11 +1232,7 @@ where
             batch_num: batch_idx + 1,
             total_batches,
             demos_count: batch_successful + batch_failed,
-            collections_count: local_batch_results.total_aces
-                + local_batch_results.total_quads
-                + local_batch_results.total_triples
-                + local_batch_results.total_multis
-                + local_batch_results.total_doubles,
+            collections_count,
             elapsed: batch_elapsed,
         });
         progress_callback(ProgressEvent::PipelineMetrics {
@@ -1284,7 +1267,8 @@ where
     let connections = std::mem::take(
         &mut *duckdb_connections.lock().unwrap_or_else(|error| error.into_inner()),
     );
-    let metadata_finalization_error = finalize_duckdb_writes(&touched, &master_file_lock, connections)
+    let metadata_finalization_error = parsing_pool
+        .install(|| finalize_duckdb_writes(&touched, &master_file_lock, connections))
         .map_err(|error| {
             let message = format!("DuckDB finalization failed: {error}");
             crash_logger::log_error(&message);
@@ -1345,6 +1329,7 @@ fn process_batch_results(
                                 "TRIPLE" => batch_results.total_triples += 1,
                                 "MULTI" => batch_results.total_multis += 1,
                                 "DOUBLE" => batch_results.total_doubles += 1,
+                                "SINGLE" => batch_results.total_singles += 1,
                                 _ => {}
                             }
                         }

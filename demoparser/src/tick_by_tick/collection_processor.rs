@@ -789,9 +789,6 @@ impl CollectionProcessor {
     ) -> Result<(ProcessResult, Option<super::s2r_output::S2rWriteReport>)> {
         let (tick_start, tick_end) = range;
         let playback_range = (tick_start as i32, (tick_end as i32).min(last_parsed_tick));
-        let mut tracked_steamids: Vec<u64> = grouped_records.keys().copied().collect();
-        tracked_steamids.sort_unstable();
-
         let grenade_source = event_output;
         anyhow::ensure!(grenade_source.utility.captured,
             "Refusing replay generation without utility authority capture");
@@ -803,15 +800,6 @@ impl CollectionProcessor {
 
         let grenade_stats =
             super::grenade_processor::calculate_grenade_stats(&weapon_fire_events, &utility_thrown);
-
-        // Detect weapon fire sequences for the killer
-        let killer_records = grouped_records
-            .get(&collection.steam_id)
-            .map(|records| records.as_slice())
-            .unwrap_or(&[]);
-
-        // Detect weapon switch ticks for the killer
-        let weapon_switch_ticks = detect_weapon_switches(killer_records);
 
         // The S2R output goes through a temp file and an atomic rename, so an interrupted run
         // can never leave a truncated file that the skip check above would later accept.
@@ -826,19 +814,30 @@ impl CollectionProcessor {
                 (playback_range.0 as u32, playback_range.1 as u32));
         }
         if first_write && written_report.is_none() {
+            let mut tracked_steamids: Vec<u64> = grouped_records.keys().copied().collect();
+            tracked_steamids.sort_unstable();
+
+            let killer_records = grouped_records
+                .get(&collection.steam_id)
+                .map(|records| records.as_slice())
+                .unwrap_or(&[]);
+
+            // Detect weapon switch ticks for the killer
+            let weapon_switch_ticks = detect_weapon_switches(killer_records);
+
             // The event/projectile pass is the single authoritative raw-audio source.
             let audio_events =
                 audio_events_for_replay_range(&grenade_source.audio_events, tick_start, tick_end);
 
             let grenade_trajectories = if !shared_round && self.config.grenade_trajectory_mode > 0 {
                 let filter_steamids = if self.config.grenade_trajectory_mode == 1 {
-                    vec![collection.steam_id]
+                    std::slice::from_ref(&collection.steam_id)
                 } else {
-                    tracked_steamids.clone()
+                    tracked_steamids.as_slice()
                 };
                 super::grenade_processor::process_grenade_trajectories(
                     grenade_source,
-                    &filter_steamids,
+                    filter_steamids,
                     tick_start,
                     tick_end,
                 )

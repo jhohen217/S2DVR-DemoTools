@@ -268,14 +268,20 @@ pub fn process_tick_by_tick_with_progress(
         output_dir: Some(config.paths.parser_output.clone()),
     };
 
-    let mut tbt_config = tbt_config_manager::load_config(None)?;
-    tbt_config.overwrite = config.parser.overwrite;
-    tbt_config.skip_buy_time = config.parser.skip_buy_time;
-
+    // Replay generation must use the same settings as the catalog pass, including
+    // when config.ini came from the working directory or a GUI override.
+    let tbt_config = tbt_config_manager::AppConfig {
+        ram_unzip: config.paths.ram_unzip,
+        unzip_dir: config.paths.unzip_dir.clone(),
+        overwrite: config.parser.overwrite,
+        skip_buy_time: config.parser.skip_buy_time,
+        grenade_trajectory_mode: config.parser.grenade_trajectory_mode,
+        ..Default::default()
+    };
     let final_config = tbt_config_manager::merge_cli_overrides(tbt_config, &cli_args);
 
     let processor =
-        CollectionProcessor::new(final_config, cli_args.clone(), master_file_lock.clone())
+        CollectionProcessor::new(final_config, cli_args, master_file_lock.clone())
             .with_progress(progress);
 
     let results = processor.process_collections_with_buffer(collection_data, buffer)?;
