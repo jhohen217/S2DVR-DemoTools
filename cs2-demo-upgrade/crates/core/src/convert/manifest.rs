@@ -183,11 +183,28 @@ pub(crate) enum Edit {
 
 pub(crate) fn rewrite(stored: &[u8], edit: impl Fn(&str) -> Edit) -> Result<Option<(Vec<u8>, usize)>> {
 	let (_, raw) = unwrap(stored)?;
-	let mut manifest = Manifest::parse(&raw)?;
+	let manifest = Manifest::parse(&raw)?;
 	ensure!(
 		manifest.encode()? == raw,
 		"manifest failed decode/encode round-trip before edit"
 	);
+	rewrite_files(manifest, edit)
+}
+
+// Earlier converters retained unused directories and used a different string
+// table order. Compare the decoded path lists instead of their index layout.
+pub(crate) fn repair_paths(
+	stored: &[u8],
+	paths: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<(Vec<u8>, usize)>> {
+	let (_, raw) = unwrap(stored)?;
+	let manifest = Manifest::parse(&raw)?;
+	rewrite_files(manifest, |path| {
+		paths.get(path).map_or(Edit::Keep, |new| Edit::Rename(new.clone()))
+	})
+}
+
+fn rewrite_files(mut manifest: Manifest, edit: impl Fn(&str) -> Edit) -> Result<Option<(Vec<u8>, usize)>> {
 	let mut changed = 0usize;
 	let mut seen = HashSet::with_capacity(manifest.files.len());
 	let mut files = Vec::with_capacity(manifest.files.len());
@@ -211,7 +228,12 @@ pub(crate) fn rewrite(stored: &[u8], edit: impl Fn(&str) -> Edit) -> Result<Opti
 		return Ok(None);
 	}
 	manifest.files = files;
-	Ok(Some((wrap(&manifest.encode()?), changed)))
+	let encoded = manifest.encode()?;
+	ensure!(
+		Manifest::parse(&encoded)?.files == manifest.files,
+		"manifest path readback mismatch"
+	);
+	Ok(Some((wrap(&encoded), changed)))
 }
 
 pub(crate) fn list_files(stored: &[u8]) -> Result<Vec<String>> {
@@ -231,4 +253,27 @@ pub(crate) fn append_missing(stored: &[u8], additions: &[String]) -> Result<(Vec
 	let added = missing.len() as u64;
 	manifest.files.extend(missing);
 	Ok((wrap(&manifest.encode()?), added))
+}
+
+#[test]
+fn repair_accepts_unused_directories_and_preserves_other_files() -> Result<()> {
+	let mut raw = Manifest {
+		files: vec!["old/a.vmdl".into(), "old/b.vmdl".into()],
+		pad: 0,
+		pad_bits: 0,
+	}
+	.encode()?;
+	// With one or two directories the indices are still one bit wide.
+	raw[2] = 2;
+	raw.splice(
+		6 + b"vmdl\0old\0".len()..6 + b"vmdl\0old\0".len(),
+		b"unused\0".iter().copied(),
+	);
+	let stored = wrap(&raw);
+	let paths = [("old/a.vmdl".to_string(), "new/a.vmdl".to_string())].into();
+	let (updated, count) = repair_paths(&stored, &paths)?.unwrap();
+	assert_eq!(count, 1);
+	assert_eq!(list_files(&updated)?, ["new/a.vmdl", "old/b.vmdl"]);
+	assert!(repair_paths(&updated, &paths)?.is_none());
+	Ok(())
 }

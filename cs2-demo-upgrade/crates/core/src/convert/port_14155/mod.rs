@@ -19,6 +19,10 @@ mod port;
 #[cfg(feature = "pack-assets")]
 mod recipe;
 #[cfg(feature = "pack-assets")]
+mod repair;
+#[cfg(feature = "pack-assets")]
+pub use repair::{ModelRepair, repair_models, verify_model_repair};
+#[cfg(feature = "pack-assets")]
 mod tracker;
 #[cfg(feature = "pack-assets")]
 mod weapons;
@@ -30,7 +34,7 @@ use crate::convert::schema_map::{PAWN_CLASS_NAME, SchemaRules};
 #[cfg(feature = "pack-assets")]
 pub use check::{check_layout, check_output, check_stream};
 #[cfg(feature = "pack-assets")]
-pub use port::Report;
+pub use port::{Report, current_model_paths};
 #[cfg(feature = "pack-assets")]
 pub(crate) use port::{Port14155, TargetBundle};
 #[cfg(all(feature = "pack-assets", not(target_arch = "wasm32")))]

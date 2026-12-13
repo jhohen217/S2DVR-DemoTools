@@ -562,7 +562,7 @@ pub struct DemoHeaderInfo {
     pub tag15_origin: Option<i32>,
 }
 
-pub(crate) fn first_file_header_payload(demo: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+pub fn first_file_header_payload(demo: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
     ensure!(demo.len() >= 16 && &demo[..8] == MAGIC, "not a PBDEMS2 demo");
     let mut pos = 16usize;
     while pos < demo.len() {
@@ -576,6 +576,7 @@ pub(crate) fn first_file_header_payload(demo: &[u8]) -> Result<std::borrow::Cow<
             ensure!(sz <= 1024 * 1024, "oversized DEM_FileHeader ({sz} bytes)");
             let raw = &demo[pos..end];
             if cmd_raw & COMPRESSED_BIT != 0 {
+                ensure!(snap::raw::decompress_len(raw)? <= 1024 * 1024, "oversized compressed DEM_FileHeader");
                 return Ok(std::borrow::Cow::Owned(
                     snap::raw::Decoder::new().decompress_vec(raw)?,
                 ));

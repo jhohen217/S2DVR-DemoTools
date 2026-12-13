@@ -115,19 +115,62 @@ fn build_anim_asset_data(
 // The 14089 intermediate stage introduces phase2 models. On current clients those
 // assets live at their canonical paths again. Rewrite both the precache manifest
 // and entity handles at the final stage, after the animation conversion.
+pub fn current_model_paths() -> Result<std::collections::BTreeMap<String, String>> {
+	let mut paths = std::collections::BTreeMap::new();
+	for path in assets::manifest_14089()? {
+		if let Some(name) = path.strip_prefix("phase2/weapons/models/").and_then(|s| s.strip_suffix("_ag2.vmdl")) {
+			let canonical = format!("weapons/models/{name}.vmdl");
+			paths.insert(path, canonical);
+		}
+	}
+	Ok(paths)
+}
+
 fn playback_models(legacy: bool) -> Result<Remap14155> {
 	let mut remap = assets::remap_14155()?;
 	if !legacy {
-		for path in assets::manifest_14089()? {
-			if let Some(name) = path.strip_prefix("phase2/weapons/models/").and_then(|s| s.strip_suffix("_ag2.vmdl")) {
-				let canonical = format!("weapons/models/{name}.vmdl");
-				let old_id = resource::resource_id(&path);
-				remap.id_map.insert(old_id, resource::resource_id(&canonical));
-				remap.path_map.insert(old_id, canonical);
-			}
+		for (path, canonical) in current_model_paths()? {
+			let old_id = resource::resource_id(&path);
+			remap.id_map.insert(old_id, resource::resource_id(&canonical));
+			remap.path_map.insert(old_id, canonical);
 		}
 	}
 	Ok(remap)
+}
+
+pub(super) fn rewrite_spawn_groups(
+	data: &[u8],
+	mut edit: impl FnMut(&[u8], u32) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
+	let mut changed = false;
+	let mut out = Vec::with_capacity(data.len());
+	for fl in pb::fields(data) {
+		let fl = fl?;
+		let rewritten = match (fl.number, fl.bytes()) {
+			(field::SPAWN_GROUPS_MSGS, Some(entry_bytes)) => {
+				let mut stream = netmsg::split(entry_bytes)?;
+				let mut entry_changed = false;
+				for message in &mut stream.messages {
+					if let Some(tag) = manifest_field_for(message.msg_type)
+						&& let Some(payload) = edit(&message.payload, tag)?
+					{
+						message.payload = payload.into();
+						entry_changed = true;
+					}
+				}
+				entry_changed.then(|| netmsg::join(&stream))
+			}
+			_ => None,
+		};
+		match rewritten {
+			Some(bytes) => {
+				changed = true;
+				pb::write_bytes_field(&mut out, fl.number, &bytes);
+			}
+			None => out.extend_from_slice(fl.raw),
+		}
+	}
+	Ok(changed.then_some(out))
 }
 
 impl TargetBundle {
@@ -346,38 +389,6 @@ impl<'a> Port14155<'a> {
 		Ok(Some(pb::set_bytes(msg, number, &rewritten)?.0))
 	}
 
-	fn rewrite_spawn_groups(&mut self, data: &[u8]) -> Result<Option<Vec<u8>>> {
-		let mut changed = false;
-		let mut out = Vec::with_capacity(data.len());
-		for fl in pb::fields(data) {
-			let fl = fl?;
-			let rewritten = match (fl.number, fl.bytes()) {
-				(field::SPAWN_GROUPS_MSGS, Some(entry_bytes)) => {
-					let mut stream = netmsg::split(entry_bytes)?;
-					let mut entry_changed = false;
-					for message in &mut stream.messages {
-						if let Some(tag) = manifest_field_for(message.msg_type)
-							&& let Some(payload) = self.rewrite_manifest_field(&message.payload, tag)?
-						{
-							message.payload = payload.into();
-							entry_changed = true;
-						}
-					}
-					entry_changed.then(|| netmsg::join(&stream))
-				}
-				_ => None,
-			};
-			match rewritten {
-				Some(bytes) => {
-					changed = true;
-					pb::write_bytes_field(&mut out, fl.number, &bytes);
-				}
-				None => out.extend_from_slice(fl.raw),
-			}
-		}
-		Ok(changed.then_some(out))
-	}
-
 	fn patch_file_header(&mut self, data: &[u8]) -> Result<Vec<u8>> {
 		let patched = patch_file_header(
 			data,
@@ -386,7 +397,8 @@ impl<'a> Port14155<'a> {
 			self.server_start_tick_backfill,
 		)?;
 		self.headers_patched += 1;
-		self.recording_map.apply(patched)
+		use crate::demo::provenance;
+		provenance::stamp(self.recording_map.apply(patched)?, provenance::UPGRADE)
 	}
 
 	fn patch_server_info(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
@@ -892,7 +904,7 @@ impl Stage for Port14155<'_> {
 				Ok(StageAction::Replace(self.target.class_info.clone()))
 			}
 			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?)?)),
-			cmd::SPAWN_GROUPS => match self.rewrite_spawn_groups(frame.data()?)? {
+			cmd::SPAWN_GROUPS => match rewrite_spawn_groups(frame.data()?, |msg, tag| self.rewrite_manifest_field(msg, tag))? {
 				Some(bytes) => Ok(StageAction::Replace(bytes)),
 				None => Ok(StageAction::Pass),
 			},

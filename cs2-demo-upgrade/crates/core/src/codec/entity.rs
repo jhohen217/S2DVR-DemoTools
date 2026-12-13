@@ -9,12 +9,12 @@ use crate::demo::bits::{BitReader, BitWriter};
 use crate::demo::pb;
 use anyhow::{Context, Result, bail, ensure};
 
-const SERIAL_BITS: u32 = 17;
+pub(crate) const SERIAL_BITS: u32 = 17;
 const MAX_ENTITY_INDEX: usize = 1 << 16;
 
-const CMD_UPDATE: u32 = 0b00;
-const CMD_LEAVE: u32 = 0b01;
-const CMD_CREATE: u32 = 0b10;
+pub(crate) const CMD_UPDATE: u32 = 0b00;
+pub(crate) const CMD_LEAVE: u32 = 0b01;
+pub(crate) const CMD_CREATE: u32 = 0b10;
 const CMD_DELETE: u32 = 0b11;
 
 // CSVCMsg_PacketEntities.non_transmitted_entities:

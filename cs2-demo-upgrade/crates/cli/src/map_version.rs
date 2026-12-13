@@ -94,7 +94,7 @@ pub(crate) fn playback_pair(path: &Path, dir: Option<&Path>) -> Result<(i32, i32
 		"expected a map playback copy"
 	);
 	let (_, id) = lookup(dir, &h.map, h.patch)?.context("unrecognized map compatibility range")?;
-	println!("Checking {} Workshop {id} with server protocol {}", h.map, h.server);
+	eprintln!("Checking {} Workshop {id} with server protocol {}", h.map, h.server);
 	Ok((h.patch as i32, h.server as i32))
 }
 

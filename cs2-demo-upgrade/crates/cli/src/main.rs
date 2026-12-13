@@ -158,6 +158,14 @@ enum Command {
 	/// Binary pipe for sibling tools. No filesystem side effects or console prompts.
 	#[command(hide = true)]
 	ConvertStdio { threads: std::num::NonZeroUsize },
+	/// Show recorded DemoTools versions as JSON. Missing stamps are null.
+	Metadata { demo: PathBuf },
+	/// Check a demo's signon for retired model paths, or repair a separate copy
+	RepairModels {
+		demo: PathBuf,
+		#[arg(short, long)]
+		output: Option<PathBuf>,
+	},
 	/// Recover inspect animations from retained inputs in a previous 14201 conversion
 	RepairInspects {
 		demo: PathBuf,
@@ -821,9 +829,107 @@ fn run_receipts(cli: &Cli, out: &Path) -> Result<()> {
 	Ok(())
 }
 
+fn metadata(path: &Path) -> Result<()> {
+	use demo::provenance::{MODEL_REPAIR, TRIM, UPGRADE, version};
+	let bytes = demo_writer::map_demo(path)?;
+	let header = demo_writer::upgrader::wire::first_file_header_payload(&bytes)?;
+	let source = demo_writer::maps::original_version(&header);
+	println!(
+		"{}",
+		serde_json::json!({
+			"trim_version": version(&header, TRIM)?,
+			"upgrade_version": version(&header, UPGRADE)?,
+			"model_repair_version": version(&header, MODEL_REPAIR)?,
+			"original_patch": source.map(|p| p.0),
+			"original_build": source.map(|p| p.1),
+		})
+	);
+	Ok(())
+}
+
+fn repair_models(demo: PathBuf, output: Option<PathBuf>) -> Result<()> {
+	let bytes = demo_writer::map_demo(&demo)?;
+	let src = Demo::parse(&bytes)?;
+	let server = map_version::server(&src)?.context("missing ServerInfo")?;
+	let registered = demo_writer::upgrader::assets::manifest_paths_before_playback(&bytes)?;
+	let paths = port_14155::current_model_paths()?;
+	let stale = registered.keys().filter(|p| paths.contains_key(p.as_str())).count();
+	anyhow::ensure!(
+		!registered.is_empty(),
+		"no readable signon manifest, cannot determine model status"
+	);
+	let mut report = serde_json::json!({
+		"patch":demo::patch_version(&src)?, "server_protocol":server,
+		"registered_paths":registered.len(), "stale_paths":stale,
+	});
+	if let Some(output) = output {
+		ensure_distinct_output(&demo, &output)?;
+		anyhow::ensure!(
+			!output.exists() && output.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dem")),
+			"choose a new uncompressed .dem output"
+		);
+		anyhow::ensure!(
+			matches!(server, 14155 | 14201),
+			"expected a previously upgraded demo with protocol 14155 or 14201"
+		);
+		anyhow::ensure!(stale > 0, "no retired model paths in signon, no output written");
+		let pair = if demo::patch_version(&src)? != server as i32 {
+			Some(map_version::playback_pair(&demo, None)?)
+		} else {
+			None
+		};
+		let check = |d: &Demo<'_>| -> Result<()> {
+			let result = match pair {
+				Some((patch, protocol)) => verify::run_for_map_copy(d, patch, protocol),
+				None => verify::run(d),
+			};
+			anyhow::ensure!(result.ok(), "verification failed: {}", result.errors.join(", "));
+			Ok(())
+		};
+		check(&src)?;
+		let parent = output
+			.parent()
+			.filter(|p| !p.as_os_str().is_empty())
+			.unwrap_or(Path::new("."));
+		std::fs::create_dir_all(parent)?;
+		let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+		let stats = port_14155::repair_models(&src, BufWriter::new(tmp.as_file_mut()))?;
+		{
+			let repaired = map_file(tmp.path())?;
+			let result = Demo::parse(&repaired)?;
+			check(&result)?;
+			port_14155::verify_model_repair(&result)?;
+			anyhow::ensure!(
+				src.frames.len() == result.frames.len()
+					&& src
+						.frames
+						.iter()
+						.zip(&result.frames)
+						.all(|(a, b)| (a.cmd, a.tick) == (b.cmd, b.tick)),
+				"frame layout changed"
+			);
+			let after = demo_writer::upgrader::assets::manifest_paths_before_playback(&repaired)?;
+			anyhow::ensure!(
+				stats.registrations > 0
+					&& paths.iter().all(|(old, new)| !after.contains_key(old)
+						&& (!registered.contains_key(old) || after.contains_key(new))),
+				"manifest readback failed"
+			);
+		}
+		tmp.persist_noclobber(&output)?;
+		report["registrations"] = stats.registrations.into();
+		report["baseline_handles"] = stats.baseline_handles.into();
+		report["entity_handles"] = stats.entity_handles.into();
+	}
+	println!("{report}");
+	Ok(())
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
 	if let Some(command) = cli.command {
 		match command {
+			Command::Metadata { demo } => metadata(&demo)?,
+			Command::RepairModels { demo, output } => repair_models(demo, output)?,
 			Command::RepairInspects { demo, output } => {
 				ensure_distinct_output(&demo, &output)?;
 				anyhow::ensure!(!output.exists(), "output already exists");

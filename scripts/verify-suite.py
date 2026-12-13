@@ -14,6 +14,29 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
+def split_header(path):
+    """Return the plain file header and all following frames, excluding file offsets."""
+    data = path.read_bytes()
+    pos = 16
+
+    def varint():
+        nonlocal pos
+        value = 0
+        for shift in range(0, 70, 7):
+            byte = data[pos]
+            pos += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("Invalid demo frame varint")
+
+    if varint() != 1:
+        raise ValueError("Expected an uncompressed DEM_FileHeader")
+    varint()  # tick
+    size = varint()
+    return data[pos:pos + size], data[pos + size:]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("match", type=Path)
@@ -35,6 +58,7 @@ def main():
     source = args.match.resolve()
     before = digest(source)
     os.environ.pop("S2DVR_VERSION_UPGRADE", None)
+    os.environ.pop("S2DVR_LEGACY_MODELS", None)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
 
@@ -77,15 +101,25 @@ def main():
         run(parser_exe, "upgrade", "raw.dem", "--out", "receipt")
         run(upgrade, "verify", "combined.dem", "--roundtrip-limit", "2000")
         if args.check_map:
+            release = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
+            trimmed = read_json(upgrade, "metadata", "raw.dem")
+            if trimmed["trim_version"] != release or trimmed["upgrade_version"] is not None:
+                raise RuntimeError("Incorrect version metadata after trimming")
             origin = read_json(upgrade, "map-version", "raw.dem")
             if origin["custom_map"] or not origin["workshop_id"]:
                 raise RuntimeError("Choose a stock map with a historical Workshop version")
             for path in ("converted.dem", "combined.dem", "writer.dem", "receipt/candidate.dem"):
+                meta = read_json(upgrade, "metadata", path)
+                if (meta["trim_version"], meta["upgrade_version"], meta["model_repair_version"]) != (release, release, None):
+                    raise RuntimeError(f"{path} lost the trim or upgrade version")
                 info = read_json(upgrade, "map-version", path)
                 if any(info[key] != origin[key] for key in ("map", "lookup_patch", "workshop_id")):
                     raise RuntimeError(f"{path} lost the original map identity")
                 if info["header_patch"] != origin["lookup_patch"] or info["server_protocol"] != 14155:
                     raise RuntimeError(f"{path} did not select the historical map by default")
+            run(writer, "trim", "converted.dem", "--round", str(args.round), "-o", "retrim.dem")
+            if read_json(upgrade, "metadata", "retrim.dem") != read_json(upgrade, "metadata", "converted.dem"):
+                raise RuntimeError("Re-trimming lost the original map or upgrade version")
             run(upgrade, "converted.dem", "--verify", "-o", "again.dem")
             run(upgrade, "raw.dem", "--no-map-compat", "-o", "current.dem")
             current = read_json(upgrade, "map-version", "current.dem")
@@ -94,6 +128,29 @@ def main():
             run(upgrade, "map-version", "current.dem", "-o", "playback.dem")
             if len({digest(folder / name) for name in ("converted.dem", "again.dem", "playback.dem")}) != 1:
                 raise RuntimeError("Playback conversion was not idempotent")
+            subprocess.run([upgrade, "raw.dem", "--verify", "-o", "legacy-models.dem"],
+                           cwd=folder, check=True, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "S2DVR_LEGACY_MODELS": "1"})
+            audit = read_json(upgrade, "repair-models", "legacy-models.dem")
+            if audit["stale_paths"]:
+                read_json(upgrade, "repair-models", "legacy-models.dem", "-o", "fixed.dem")
+                expected = read_json(upgrade, "metadata", "converted.dem")
+                expected["model_repair_version"] = release
+                if read_json(upgrade, "metadata", "fixed.dem") != expected:
+                    raise RuntimeError("Model repair lost the original versions")
+                fresh_header, fresh_frames = split_header(folder / "converted.dem")
+                fixed_header, fixed_frames = split_header(folder / "fixed.dem")
+                if fixed_frames != fresh_frames or not fixed_header.startswith(fresh_header):
+                    raise RuntimeError("Model repair changed more than the repair stamp and offsets")
+                fixed_hash = digest(folder / "fixed.dem")
+                if read_json(upgrade, "repair-models", "fixed.dem")["stale_paths"]:
+                    raise RuntimeError("Model repair left retired registrations")
+                for src, dst in [("fixed.dem", "redundant.dem"), ("legacy-models.dem", "fixed.dem")]:
+                    if subprocess.run([upgrade, "repair-models", src, "-o", dst],
+                                      cwd=folder, capture_output=True).returncode == 0:
+                        raise RuntimeError(f"Unexpected model repair success for {src} -> {dst}")
+                if (folder / "redundant.dem").exists() or digest(folder / "fixed.dem") != fixed_hash:
+                    raise RuntimeError("Rejected model repair changed the output")
             # A real compatibility pair still needs a valid source marker in automatic mode.
             converted = (folder / "converted.dem").read_bytes()
             marker = b"S2MV\x01"

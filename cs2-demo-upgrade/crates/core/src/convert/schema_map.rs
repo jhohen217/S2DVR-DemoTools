@@ -276,6 +276,10 @@ impl NamedSchema {
 		Some(field.key.rsplit_once('/').map_or(field.key.as_str(), |(_, var)| var))
 	}
 
+	pub(crate) fn is_resource(&self, class_id: u32, path: &Path) -> bool {
+		self.leaf_field(class_id, path).is_some_and(|f| f.var_type.starts_with("CStrongHandle"))
+	}
+
 	fn leaf_field(&self, class_id: u32, path: &Path) -> Option<&NamedField> {
 		let mut ser = self.class_serializer.get(&(class_id as i32))?.as_str();
 		let mut rest = path.as_slice();
@@ -676,10 +680,7 @@ impl<'a> SchemaMapper<'a> {
 		let target_class = target_class_i32 as u32;
 		match resolved {
 			ResolvedLeaf::SameEncoding => {
-				let is_resource_handle = self
-					.target_named
-					.leaf_field(target_class, &target_path)
-					.is_some_and(|f| f.var_type.starts_with("CStrongHandle"));
+				let is_resource_handle = self.target_named.is_resource(target_class, &target_path);
 				if is_resource_handle && !self.resource_remap.is_empty() {
 					Ok(FieldPlan::RemapResource(target_path))
 				} else {

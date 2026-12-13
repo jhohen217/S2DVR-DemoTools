@@ -1300,6 +1300,7 @@ dependencies = [
 name = "cs2-demo-upgrade-core"
 version = "2.0.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "base64 0.22.1",
  "libm",

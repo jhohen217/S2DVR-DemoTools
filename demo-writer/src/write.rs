@@ -331,10 +331,32 @@ fn maybe_rewrite_file_header(
     frame: &FrameRef,
     shift: i32,
 ) -> Result<Option<Vec<u8>>> {
-    if shift == 0 || frame.cmd != CMD_FILE_HEADER || frame.compressed {
+    if frame.cmd != CMD_FILE_HEADER {
         return Ok(None);
     }
-    shift_header_tick(frame.payload(demo), shift)
+    let mut buf = Vec::new();
+    let raw = frame.payload(demo);
+    if frame.compressed && snap::raw::decompress_len(raw)? > 1024 * 1024 {
+        bail!("oversized compressed demo header");
+    }
+    let payload = payload_into(demo, frame, &mut snap::raw::Decoder::new(), &mut buf)?;
+    let shifted = if shift != 0 { shift_header_tick(payload, shift)? } else { None };
+    let header = stamp_trim(shifted.as_deref().unwrap_or(payload))?;
+    Ok(Some(if frame.compressed {
+        snap::raw::Encoder::new().compress_vec(&header)?
+    } else {
+        header
+    }))
+}
+
+fn stamp_trim(header: &[u8]) -> Result<Vec<u8>> {
+    use crate::upgrader::wire::{pb_edit_bytes, pb_opt_bytes, pb_pack_bytes};
+    let stamp = format!("S2DT\x01{}", include_str!("../../VERSION").trim());
+    match pb_opt_bytes(header, 51002)? {
+        None => Ok([header, &pb_pack_bytes(51002, stamp.as_bytes())].concat()),
+        Some(old) if old.starts_with(b"S2DT\x01") => pb_edit_bytes(header, 51002, |_| Ok(stamp.as_bytes().to_vec())),
+        Some(_) => bail!("unrecognized trim metadata in field 51002"),
+    }
 }
 
 fn shift_header_tick(payload: &[u8], shift: i32) -> Result<Option<Vec<u8>>> {
@@ -348,6 +370,19 @@ fn shift_header_tick(payload: &[u8], shift: i32) -> Result<Option<Vec<u8>>> {
         let tick = (old as i32).checked_add(shift).context("server_start_tick overflow")?;
         Ok(tick as u64)
     }).map(Some)
+}
+
+#[test]
+fn trim_stamp_is_stable_and_preserves_unrelated_metadata() {
+    use crate::upgrader::wire::{pb_opt_bytes, pb_pack_bytes};
+    let upgrade = pb_pack_bytes(51003, b"S2DT\x011.5.99");
+    let old = [upgrade.clone(), pb_pack_bytes(51002, b"S2DT\x011.5.98")].concat();
+    let stamped = stamp_trim(&old).unwrap();
+    assert_eq!(stamp_trim(&stamped).unwrap(), stamped);
+    assert!(stamped.starts_with(&upgrade));
+    assert_eq!(pb_opt_bytes(&stamped, 51002).unwrap().unwrap(),
+        format!("S2DT\x01{}", include_str!("../../VERSION").trim()).as_bytes());
+    assert!(stamp_trim(&pb_pack_bytes(51002, b"foreign")).is_err());
 }
 
 #[test]

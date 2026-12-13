@@ -269,6 +269,45 @@ pub(crate) struct BaselineRewriter {
 }
 
 impl BaselineRewriter {
+	// Prior converters can leave extra fields and a noncanonical field order.
+	// Preserve the raw envelope and change only each baseline's value.
+	pub(crate) fn repair_snapshot(
+		&mut self,
+		bytes: &[u8],
+		mut edit: impl FnMut(&[u8], &[u8]) -> Result<Vec<u8>>,
+	) -> Result<Vec<u8>> {
+		let mut out = Vec::with_capacity(bytes.len());
+		for field in pb::fields(bytes) {
+			let field = field?;
+			if let (1, Some(table)) = (field.number, field.bytes())
+				&& pb::get_str(table, 1)? == Some(INSTANCE_BASELINE_TABLE)
+			{
+				self.baseline_keys.clear();
+				self.removed_slots.clear();
+				let mut entries = Vec::with_capacity(table.len());
+				for item in pb::fields(table) {
+					let item = item?;
+					if let (2, Some(entry)) = (item.number, item.bytes()) {
+						let key = pb::get_bytes(entry, 1)?.context("missing baseline key")?;
+						self.baseline_keys.insert(i32::try_from(self.baseline_keys.len())?, key.to_vec());
+						if let Some(data) = pb::get_bytes(entry, 2)? {
+							let new = edit(key, data)?;
+							if new != data {
+								pb::write_bytes_field(&mut entries, 2, &pb::set_bytes(entry, 2, &new)?.0);
+								continue;
+							}
+						}
+					}
+					entries.extend_from_slice(item.raw);
+				}
+				pb::write_bytes_field(&mut out, 1, &entries);
+			} else {
+				out.extend_from_slice(field.raw);
+			}
+		}
+		Ok(out)
+	}
+
 	pub(crate) fn has_table(&self, name: &str) -> bool {
 		self.tables.iter().any(|t| t.name == name)
 	}
@@ -756,5 +795,31 @@ fn sparse_update_uses_drops_from_linear_snapshot_only() -> Result<()> {
 	})?;
 	assert_eq!(seek.removed_slots.len(), 4);
 	assert_eq!(linear.compacted_index(3), 1);
+	Ok(())
+}
+
+#[test]
+fn repair_snapshot_keeps_unknown_fields_and_table_order() -> Result<()> {
+	fn snapshot(value: &[u8]) -> Vec<u8> {
+		let mut entry = Vec::new();
+		pb::write_bytes_field(&mut entry, 2, value);
+		pb::write_varint_field(&mut entry, 33, 7);
+		pb::write_bytes_field(&mut entry, 1, b"12");
+		let mut table = Vec::new();
+		pb::write_bytes_field(&mut table, 2, &entry);
+		pb::write_bytes_field(&mut table, 1, INSTANCE_BASELINE_TABLE.as_bytes());
+		let mut out = Vec::new();
+		pb::write_varint_field(&mut out, 9, 3);
+		pb::write_bytes_field(&mut out, 1, &table);
+		out
+	}
+	let mut tables = BaselineRewriter::default();
+	let result = tables.repair_snapshot(&snapshot(b"old"), |key, data| {
+		assert_eq!(key, b"12");
+		assert_eq!(data, b"old");
+		Ok(b"new value".to_vec())
+	})?;
+	assert_eq!(result, snapshot(b"new value"));
+	assert_eq!(tables.baseline_keys[&0], b"12");
 	Ok(())
 }

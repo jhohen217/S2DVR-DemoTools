@@ -7,11 +7,12 @@ license.workspace = true
 [features]
 default = ["pack-assets"]
 # Embed data/*.json into the binary; off for tools that generate those files.
-pack-assets = ["dep:libm", "dep:rayon"]
+pack-assets = ["dep:libm", "dep:rayon", "dep:aho-corasick"]
 # Per-step wall-clock timing breakdown (zero overhead when disabled).
 bench-timings = []
 
 [dependencies]
+aho-corasick = { version = "1", optional = true }
 anyhow.workspace = true
 snap.workspace = true
 libm = { workspace = true, optional = true }

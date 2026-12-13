@@ -5,6 +5,7 @@ pub mod frame;
 pub mod info;
 pub mod netmsg;
 pub mod packet;
+pub mod provenance;
 pub mod pb;
 pub mod stringtable;
 pub mod verify;
