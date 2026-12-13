@@ -1,5 +1,6 @@
 """Exercise the staged Windows tools on one local legacy match. Leaves the input untouched."""
 import argparse
+import csv
 import os
 import hashlib
 import json
@@ -23,6 +24,8 @@ def main():
                         help="Roundtrip a same-schema static light through the upgraded clip")
     parser.add_argument("--weapon-inspect", nargs=2, metavar=("PAWN", "TICK"), type=int,
                         help="Test a known idle window on the upgraded round")
+    parser.add_argument("--weapon-switch", nargs=4, metavar=("PAWN", "TICK", "WEAPON", "UNTIL"), type=int,
+                        help="Test a known inventory change and return on the upgraded round")
     args = parser.parse_args()
     tools = args.tools.resolve()
     source = args.match.resolve()
@@ -74,6 +77,35 @@ def main():
                     raise RuntimeError("Incorrect accelerated inspect interval")
                 run(writer, "verify", "fast.dem")
                 run(writer, "roundtrip", "fast.dem")
+        if args.weapon_switch:
+            pawn, tick, weapon, until = args.weapon_switch
+            request = ["weapon-switch", "combined.dem", "--entity", str(pawn), "--tick", str(tick)]
+            options = json.loads(subprocess.check_output([writer, *request, "--list"], cwd=folder))
+            choice = next(item for item in options["choices"] if item["weapon"] == weapon)
+            request += ["--weapon", str(weapon)]
+            for tool, name in ((writer, "switch.dem"), (tools / "s2dvr-parser.exe", "alias-switch.dem")):
+                run(tool, *request, "--until", str(until), "-o", name)
+            if digest(folder / "switch.dem") != digest(folder / "alias-switch.dem"):
+                raise RuntimeError("Switch edits differ between entry points")
+            run(writer, "verify", "switch.dem")
+            run(writer, "roundtrip", "switch.dem")
+            run(writer, "weapon-timeline", "switch.dem", "-o", "switched.csv")
+            with (folder / "switched.csv").open(newline="") as stream:
+                actual = [(int(row["tick"]), row["weapon_entity"]) for row in csv.DictReader(stream)
+                          if row["pawn_entity"] == str(pawn) and tick <= int(row["tick"]) <= until]
+            if actual != [(tick, str(weapon)), (until, str(options["original"]))]:
+                raise RuntimeError(f"Unexpected active weapon history {actual}")
+            if until > choice["ready"] + 2:
+                report = json.loads(subprocess.check_output(
+                    [writer, "weapon-inspect", "switch.dem", "--entity", str(pawn),
+                     "--tick", str(choice["ready"] + 1), "-o", "switch-inspect.dem"], cwd=folder))[0]
+                if report["weapon_entity"] != weapon or report["end"] > until:
+                    raise RuntimeError("Inspection did not respect the switch interval")
+            for invalid in (choice["earliest_return"] - 1, choice["latest_return"] + 1):
+                result = subprocess.run([writer, *request, "--until", str(invalid), "-o", "invalid.dem"],
+                                        cwd=folder, capture_output=True)
+                if result.returncode == 0 or (folder / "invalid.dem").exists():
+                    raise RuntimeError("An invalid return tick produced an output")
         for action in ("snapshot", "inject"):
             run(writer, "light", action, "--help")
         if args.light:

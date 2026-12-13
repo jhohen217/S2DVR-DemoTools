@@ -34,6 +34,28 @@ enum Command {
     /// Experimental same-schema static light snapshots and transfers.
     #[command(subcommand)]
     Light(light_cli::Command),
+    /// Switch to a carried item for a demo interval and draw the original again at the end.
+    WeaponSwitch {
+        demo: PathBuf,
+        /// Player pawn entity index from weapon-timeline.
+        #[arg(long)]
+        entity: i32,
+        /// Demo tick at which to start drawing the replacement.
+        #[arg(long)]
+        tick: i32,
+        /// Show available replacements and return ticks without editing.
+        #[arg(long, conflicts_with_all = ["weapon", "until", "output"])]
+        list: bool,
+        /// Carried weapon entity index from --list.
+        #[arg(long, required_unless_present = "list")]
+        weapon: Option<i32>,
+        /// Demo tick at which to start drawing the original item again.
+        #[arg(long, required_unless_present = "list")]
+        until: Option<i32>,
+        /// New .dem file. Existing files are never overwritten.
+        #[arg(short, long, required_unless_present = "list")]
+        output: Option<PathBuf>,
+    },
     /// Add first-person weapon inspect animations to a new demo, or list idle windows.
     WeaponInspect {
         demo: PathBuf,
@@ -3010,6 +3032,24 @@ fn run_trim_with_context(args: &TrimArgs, upgrader: Option<crate::upgrader::Upgr
     Ok(())
 }
 
+fn edit_new_demo<T: serde::Serialize>(
+    output: Option<&Path>,
+    edit: impl FnOnce() -> Result<(Vec<u8>, T)>,
+) -> Result<()> {
+    let dest = output.context("missing --output")?;
+    anyhow::ensure!(!dest.try_exists()?, "output must be a new file");
+    anyhow::ensure!(dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("dem")), "output must end in .dem");
+    let (bytes, report) = edit()?;
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::Write::write_all(&mut temp, &bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(dest)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
 /// Runs the writer CLI from a supplied argument vector. Demoparser uses this entry point to expose
 /// trimming as one of its own features while this crate retains its standalone development tool.
 pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
@@ -3021,22 +3061,22 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
             if *list {
                 return crate::weapon_inspect::list(&source, *entity);
             }
-            let dest = output.as_deref().context("missing --output")?;
-            anyhow::ensure!(!dest.try_exists()?, "output must be a new file");
-            anyhow::ensure!(dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("dem")), "output must end in .dem");
-            let (bytes, report) = if let Some(bounds) = inspect_frames {
-                crate::weapon_inspect::insert_frames(&source, *entity, tick, bounds, fps.context("missing --fps")?, *lead_in_ticks)?
+            edit_new_demo(output.as_deref(), || if let Some(bounds) = inspect_frames {
+                crate::weapon_inspect::insert_frames(&source, *entity, tick, bounds, fps.context("missing --fps")?, *lead_in_ticks)
             } else {
-                crate::weapon_inspect::insert(&source, *entity, tick, *duration_ticks)?
-            };
-            let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            std::fs::create_dir_all(parent)?;
-            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-            std::io::Write::write_all(&mut temp, &bytes)?;
-            temp.as_file().sync_all()?;
-            temp.persist_noclobber(dest)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
+                crate::weapon_inspect::insert(&source, *entity, tick, *duration_ticks)
+            })
+        }
+        Command::WeaponSwitch { demo, entity, tick, list, weapon, until, output } => {
+            use crate::weapon_inspect::switch;
+            let source = map_demo(demo)?;
+            if *list {
+                println!("{}", serde_json::to_string_pretty(&switch::list(&source, *entity, *tick)?)?);
+                return Ok(());
+            }
+            edit_new_demo(output.as_deref(), || switch::insert(
+                &source, *entity, *tick, weapon.context("missing --weapon")?, until.context("missing --until")?
+            ))
         }
         Command::Inspect { demo, checkpoints } => cmd_inspect(demo, *checkpoints),
         Command::NetTicks { demo, from, to } => cmd_net_ticks(demo, *from, *to),

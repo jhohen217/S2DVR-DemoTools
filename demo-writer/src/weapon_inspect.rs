@@ -5,6 +5,9 @@ use crate::{suppress, ScheduledFieldWrite, ScheduledScalar, SmallPath};
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod switch;
+
+const FIELDS: &[&str] = &[STATE, TIME, ACTIVE, LIFE, RATE];
 const RATE: &str = "m_flWeaponActionPlaybackRate";
 const STATE: &str = "m_iWeaponGameplayAnimState";
 const TIME: &str = "m_flWeaponGameplayAnimStateTimestamp";
@@ -53,19 +56,17 @@ fn number(w: &FieldWrite) -> Option<u32> {
 }
 
 fn timeline(demo: &[u8], pawn: i32) -> Result<Timeline> {
+    Ok(scan(demo, pawn, FIELDS)?.0)
+}
+
+fn scan(demo: &[u8], pawn: i32, fields: &[&str]) -> Result<(Timeline, Vec<boundary::EntityEvent>)> {
     ensure!(
         (1..0x3fff).contains(&pawn),
         "expected a player pawn entity index"
     );
     let index = DemoIndex::build(demo)?;
-    let (original, events, _) = boundary::scan_entity_stream(
-        demo,
-        &index,
-        -1,
-        i32::MIN,
-        i32::MAX,
-        Some(&[STATE, TIME, ACTIVE, LIFE, RATE]),
-    )?;
+    let (original, events, _) =
+        boundary::scan_entity_stream(demo, &index, -1, i32::MIN, i32::MAX, Some(fields))?;
     let scan = suppress::scan_packets_clocks_events_shots(demo, &index, &[])?;
     let mut clock = BTreeMap::new();
     let checkpoints: BTreeSet<_> = scan.checkpoint_ticks.into_iter().collect();
@@ -198,11 +199,14 @@ fn timeline(demo: &[u8], pawn: i32) -> Result<Timeline> {
         }
     }
     windows.sort_by_key(|w| w.first);
-    Ok(Timeline {
-        windows,
-        clock,
-        original,
-    })
+    Ok((
+        Timeline {
+            windows,
+            clock,
+            original,
+        },
+        events,
+    ))
 }
 
 pub(crate) fn list(demo: &[u8], pawn: i32) -> Result<()> {
@@ -465,6 +469,15 @@ pub fn insert(
 }
 
 fn apply(demo: &[u8], timeline: &Timeline, writes: Vec<ScheduledFieldWrite>) -> Result<Vec<u8>> {
+    apply_checked(demo, timeline, writes, FIELDS)
+}
+
+fn apply_checked(
+    demo: &[u8],
+    timeline: &Timeline,
+    writes: Vec<ScheduledFieldWrite>,
+    fields: &[&str],
+) -> Result<Vec<u8>> {
     let (out, _) = crate::apply_scheduled_entity_writes(demo, writes.clone())?;
     crate::upgrader::pipeline::verify_candidate_inproc(
         &out,
@@ -488,7 +501,7 @@ fn apply(demo: &[u8], timeline: &Timeline, writes: Vec<ScheduledFieldWrite>) -> 
         -1,
         i32::MIN,
         i32::MAX,
-        &[STATE, TIME, ACTIVE, LIFE, RATE],
+        fields,
     )? {
         if let Some(value) = pending.remove(&(
             actual.tick,
@@ -501,11 +514,12 @@ fn apply(demo: &[u8], timeline: &Timeline, writes: Vec<ScheduledFieldWrite>) -> 
             let matches = match value {
                 ScheduledScalar::F32(t) => observed.as_f32() == Some(t),
                 ScheduledScalar::U32(s) => observed.as_u32() == Some(s),
+                ScheduledScalar::I32(s) => observed.as_i32() == Some(s),
                 _ => false,
             };
             ensure!(
                 matches,
-                "inspection readback mismatch at tick {}",
+                "animation readback mismatch at tick {}",
                 actual.tick
             );
         } else {
@@ -524,7 +538,7 @@ fn apply(demo: &[u8], timeline: &Timeline, writes: Vec<ScheduledFieldWrite>) -> 
     }
     ensure!(
         pending.is_empty() && expected.next().is_none(),
-        "missing fields on inspection readback"
+        "missing fields on animation readback"
     );
     Ok(out)
 }

@@ -73,6 +73,7 @@ pub(crate) use trim_builder::TableFormat;
 pub use trim_builder::{BoundaryBuilder, PreparedBoundary};
 
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Bits {
     bytes: smallvec::SmallVec<[u8; 16]>,
     len: usize,

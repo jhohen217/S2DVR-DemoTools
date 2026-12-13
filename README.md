@@ -24,6 +24,25 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 
 The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
+## Switch weapons in a replay
+
+Use `weapon-switch` to draw a different item from a player's recorded inventory for a section of first-person playback. Both `s2dvr-writer` and `s2dvr-parser` accept the command. Start with the pawn ID, then list available replacements at the desired demo tick. Entity IDs and ticks are specific to the file being edited.
+
+```powershell
+.\s2dvr-writer.exe weapon-timeline round.dem -o timeline.csv
+.\s2dvr-writer.exe weapon-inspect round.dem --entity 810 --list
+.\s2dvr-writer.exe weapon-switch round.dem --entity 810 --tick 950 --list
+.\s2dvr-writer.exe weapon-switch round.dem --entity 810 --tick 950 --weapon 1023 --until 1350 -o switched.dem
+.\s2dvr-writer.exe weapon-inspect switched.dem --entity 810 --tick 1020 --duration-ticks 300 -o switched-inspect.dem
+```
+
+In this example CS2 holsters the original at tick 950 and starts drawing entity 1023. The optional last command adds an inspect after that draw. At tick 1350 the original starts its own draw. Play in first person from before tick 950 to see both transitions.
+
+- `--weapon` takes an entity ID from the switch list. The recorded item supplies its own model, finish and stickers. This command cannot create an item the player does not carry.
+- `ready` and `original_ready` mark the scheduled idle ticks. Use a later tick for an inspect. Both `earliest_return` and `latest_return` are inclusive. Timing comes from a recorded draw when available, with an estimate from deployment data or the item category otherwise.
+- Choose a quiet window. Both draws must fit without crossing an existing action, inventory change, death, checkpoint or missing clock tick. An empty list means there is no supported replacement with enough room at that tick. The output must be a new file.
+- The edit changes first-person playback. It preserves recorded shots, input commands and events. Third-person body poses and TrueView input prediction can follow the original recording. Legacy demos need gameplay animation fields from the upgrader.
+
 ## Insert a weapon inspect
 
 Use `weapon-inspect` for a first-person animation in a new demo. CS2 plays it without HLAE. Use the player pawn's entity ID and ticks from the file you are editing. A trimmed round has its own tick coordinates.
