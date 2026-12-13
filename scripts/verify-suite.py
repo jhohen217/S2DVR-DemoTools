@@ -73,6 +73,16 @@ def main():
             return json.loads(subprocess.check_output(
                 [program, *argv], cwd=folder, stdin=subprocess.DEVNULL))
 
+        def check_history(src, dst, operation, edited, synthetic):
+            prior = read_json(upgrade, "metadata", src)
+            meta = read_json(upgrade, "metadata", dst)
+            if (meta["edits"][:-1] != prior["edits"] or meta["edits"][-1]["type"] != operation
+                    or meta["edits"][-1]["input_sha256"] != digest(folder / src).hex().upper()
+                    or meta["source_sha256"] != prior["source_sha256"] or meta["original_map"] != prior["original_map"]
+                    or meta["edited"] != edited or meta["synthetic_gameplay"] != synthetic):
+                raise RuntimeError(f"Incorrect edit history after {operation}")
+            return meta
+
         def verify_demo(name):
             run(writer, "verify", name)
             run(writer, "roundtrip", name)
@@ -87,9 +97,12 @@ def main():
                 executables.append(("baseline", args.baseline_writer.resolve()))
             for prefix, tool in executables:
                 other = f"{prefix}-{name}"
-                if read_json(tool, *argv, "-o", other) != report or digest(folder / other) != expected:
+                if read_json(tool, *argv, "-o", other) != report or (
+                        digest(folder / other) != expected if prefix == "alias" else
+                        split_header(folder / other)[1] != split_header(folder / name)[1]):
                     raise RuntimeError(f"{name} differs for {tool}")
             verify_demo(name)
+            check_history(argv[1], name, argv[0].replace("-", "_"), True, True)
             return report
 
         trim = ["trim", source, "--round", str(args.round)]
@@ -108,8 +121,10 @@ def main():
             origin = read_json(upgrade, "map-version", "raw.dem")
             if origin["custom_map"] or not origin["workshop_id"]:
                 raise RuntimeError("Choose a stock map with a historical Workshop version")
+            if trimmed["source_sha256"] != before.hex().upper() or trimmed["original_map"]["workshop_id"] != origin["workshop_id"]:
+                raise RuntimeError("Missing source fingerprint or Workshop ID")
             for path in ("converted.dem", "combined.dem", "writer.dem", "receipt/candidate.dem"):
-                meta = read_json(upgrade, "metadata", path)
+                meta = check_history("raw.dem", path, "upgrade", False, False)
                 if (meta["trim_version"], meta["upgrade_version"], meta["model_repair_version"]) != (release, release, None):
                     raise RuntimeError(f"{path} lost the trim or upgrade version")
                 info = read_json(upgrade, "map-version", path)
@@ -118,15 +133,26 @@ def main():
                 if info["header_patch"] != origin["lookup_patch"] or info["server_protocol"] != 14155:
                     raise RuntimeError(f"{path} did not select the historical map by default")
             run(writer, "trim", "converted.dem", "--round", str(args.round), "-o", "retrim.dem")
-            if read_json(upgrade, "metadata", "retrim.dem") != read_json(upgrade, "metadata", "converted.dem"):
-                raise RuntimeError("Re-trimming lost the original map or upgrade version")
+            retrimmed = check_history("converted.dem", "retrim.dem", "trim", False, False)
+            if retrimmed["upgrade_version"] != release:
+                raise RuntimeError("Re-trimming lost the upgrade version")
+            target = "de_nuke" if origin["map"] != "de_nuke" else "de_train"
+            run(writer, "retarget", "converted.dem", "--map", target, "-o", "swap.dem")
+            swapped = check_history("converted.dem", "swap.dem", "map_swap", True, False)
+            if swapped["edits"][-1]["details"]["to"] != target or swapped["original_patch"] != origin["lookup_patch"]:
+                raise RuntimeError("Wrong map swap details")
+            if subprocess.run([writer, "retarget", "converted.dem", "--map", target, "--force", "-o", "converted.dem"],
+                              cwd=folder, capture_output=True).returncode == 0:
+                raise RuntimeError("Retarget accepted the source as output")
             run(upgrade, "converted.dem", "--verify", "-o", "again.dem")
             run(upgrade, "raw.dem", "--no-map-compat", "-o", "current.dem")
             current = read_json(upgrade, "map-version", "current.dem")
             if current["header_patch"] != current["server_protocol"] or current["lookup_patch"] != origin["lookup_patch"]:
                 raise RuntimeError("Current-map override changed recording metadata")
             run(upgrade, "map-version", "current.dem", "-o", "playback.dem")
-            if len({digest(folder / name) for name in ("converted.dem", "again.dem", "playback.dem")}) != 1:
+            check_history("current.dem", "playback.dem", "map_version", False, False)
+            if (digest(folder / "converted.dem") != digest(folder / "again.dem")
+                    or split_header(folder / "converted.dem")[1] != split_header(folder / "playback.dem")[1]):
                 raise RuntimeError("Playback conversion was not idempotent")
             subprocess.run([upgrade, "raw.dem", "--verify", "-o", "legacy-models.dem"],
                            cwd=folder, check=True, stdin=subprocess.DEVNULL,
@@ -134,14 +160,10 @@ def main():
             audit = read_json(upgrade, "repair-models", "legacy-models.dem")
             if audit["stale_paths"]:
                 read_json(upgrade, "repair-models", "legacy-models.dem", "-o", "fixed.dem")
-                expected = read_json(upgrade, "metadata", "converted.dem")
-                expected["model_repair_version"] = release
-                if read_json(upgrade, "metadata", "fixed.dem") != expected:
-                    raise RuntimeError("Model repair lost the original versions")
-                fresh_header, fresh_frames = split_header(folder / "converted.dem")
-                fixed_header, fixed_frames = split_header(folder / "fixed.dem")
-                if fixed_frames != fresh_frames or not fixed_header.startswith(fresh_header):
-                    raise RuntimeError("Model repair changed more than the repair stamp and offsets")
+                repaired = check_history("legacy-models.dem", "fixed.dem", "repair_models", False, False)
+                if (repaired["model_repair_version"] != release or repaired["upgrade_version"] != release
+                        or split_header(folder / "fixed.dem")[1] != split_header(folder / "converted.dem")[1]):
+                    raise RuntimeError("Model repair did not preserve versions and gameplay frames")
                 fixed_hash = digest(folder / "fixed.dem")
                 if read_json(upgrade, "repair-models", "fixed.dem")["stale_paths"]:
                     raise RuntimeError("Model repair left retired registrations")
@@ -178,7 +200,7 @@ def main():
             if end >= 5:
                 frame_args = [*request, "--tick", str(start + 4), "--inspect-frames", f"4:{end}", "--fps", "64"]
                 run(writer, *frame_args, "-o", "window.dem")
-                if digest(folder / "window.dem") != digest(folder / "direct.dem"):
+                if split_header(folder / "window.dem")[1] != split_header(folder / "direct.dem")[1]:
                     raise RuntimeError("Normal inspect lead-in differs from the direct edit")
                 report = compare_edit("fast.dem", *frame_args, "--lead-in-ticks", "2")[0]
                 capture = report["capture"]
@@ -216,6 +238,11 @@ def main():
             run(writer, "light", "snapshot", donor, entity, tick, "donor.json")
             report = read_json(writer, "light", "inject", "combined.dem", donor, "donor.json", "lit.dem")
             verify_demo("lit.dem")
+            lit = check_history("combined.dem", "lit.dem", "light_inject", True, False)
+            light = lit["edits"][-1]["details"]
+            if (light["new_entity"] != report["new_entity"] or light["donor_sha256"] != digest(donor).hex().upper()
+                    or light["injected"] != report["injected"] or light["donor_tick"] != int(tick)):
+                raise RuntimeError("Light edit history disagrees with the donor or readback")
             run(writer, "light", "snapshot", "lit.dem", str(report["new_entity"]), tick, "readback.json")
             original, restored = (json.loads((folder / f).read_bytes()) for f in ("donor.json", "readback.json"))
             for key in ("class_id", "serial", "unknown", "baseline"):
@@ -237,10 +264,11 @@ def main():
         if args.baseline:
             baseline = args.baseline.resolve()
             run(baseline, *trim, "-o", "reference.dem")
-            if digest(folder / "reference.dem") != digest(folder / "raw.dem"):
+            if split_header(folder / "reference.dem")[1] != split_header(folder / "raw.dem")[1]:
                 raise RuntimeError("Trim differs from the previous build")
             run(baseline, "reference.dem", "--verify", "-o", "expected.dem")
-            outputs.append("expected.dem")
+            if split_header(folder / "expected.dem")[1] != split_header(folder / "converted.dem")[1]:
+                raise RuntimeError("Upgraded frames differ from baseline")
         if len({digest(folder / path) for path in outputs}) != 1:
             raise RuntimeError("Conversion paths produced different demo bytes")
         if digest(source) != before:

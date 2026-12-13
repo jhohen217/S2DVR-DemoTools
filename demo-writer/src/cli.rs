@@ -755,6 +755,22 @@ fn cmd_rounds(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn ensure_edit_destination(source: &Path, output: &Path) -> Result<()> {
+    anyhow::ensure!(
+        output
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dem")),
+        "choose a .dem output"
+    );
+    if output.try_exists()? {
+        anyhow::ensure!(
+            source.canonicalize()? != output.canonicalize()?,
+            "cannot overwrite the source demo"
+        );
+    }
+    Ok(())
+}
+
 fn cmd_retarget(
     path: &Path,
     map: &str,
@@ -775,7 +791,8 @@ fn cmd_retarget(
         addon,
         keep_manifests,
     };
-    let report = retarget::retarget(&demo, &index, &options, output)?;
+    ensure_edit_destination(path, output)?;
+    let report = retarget::retarget(&demo, &index, &options, output, force)?;
     println!("source              {}", path.display());
     println!("target map          {map}");
     println!("sky spawn group     {}", sky.unwrap_or("dropped"));
@@ -1167,7 +1184,7 @@ fn cmd_suppress(
             targets,
             from_tick,
             to_tick,
-            pulse_ticks: shot_ticks.into_iter().collect(),
+            pulse_ticks: shot_ticks.iter().copied().collect(),
             freeze_overlay: if effects_only {
                 Default::default()
             } else {
@@ -1214,11 +1231,14 @@ fn cmd_suppress(
         },
     );
 
-    let temp = output.with_extension("partial");
-    if let Some(parent) = temp.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&temp)?);
+    ensure_edit_destination(path, output)?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = std::io::BufWriter::new(temp.as_file_mut());
     out.write_all(&demo[..16])?;
 
     let mut offset: u64 = 16;
@@ -1236,6 +1256,16 @@ fn cmd_suppress(
 
         let tick = frame.tick();
         let replacement: Option<Vec<u8>> = match frame.cmd {
+            CMD_FILE_HEADER => Some(crate::history::append(
+                &demo,
+                &crate::upgrader::wire::first_file_header_payload(&demo)?,
+                "suppress",
+                serde_json::json!({"entity":entity_index,"from":from,"to":to,"ticks":shot_ticks,
+                "keep_sound":keep_sound,"effects_only":effects_only,"aim":aim,"aim_mode":aim_mode,
+                "aim_offset":aim_offset,"aim_weights":aim_weights,"aim_sweep":aim_sweep,"add_sticker":add_sticker,
+                "swap_paint":swap_paint,"spin":spin,"spin_pitch":spin_pitch,"swap_clip":swap_clip,
+                "append_clip":append_clip,"skip_weapon":skip_weapon,"strip_usercmds":strip_usercmds}),
+            )?),
             CMD_STRING_TABLES => {
                 editor.string_tables(&CDemoStringTables::decode(
                     suppress::frame_payload(&demo, frame)?.as_slice(),
@@ -1317,15 +1347,20 @@ fn cmd_suppress(
         bail!("output would be {offset} bytes, past the u32 range the short-header pointers use");
     }
     out.flush()?;
-    let mut file = out
+    let file = out
         .into_inner()
+        .map_err(|e| e.into_error())
         .context("could not flush the edited demo")?;
     file.seek(std::io::SeekFrom::Start(8))?;
     file.write_all(&(file_info_offset.unwrap_or(0) as u32).to_le_bytes())?;
     file.write_all(&(spawn_groups_offset.unwrap_or(0) as u32).to_le_bytes())?;
     file.flush()?;
-    drop(file);
-    std::fs::rename(&temp, output)?;
+    file.sync_all()?;
+    if force {
+        temp.persist(output)?;
+    } else {
+        temp.persist_noclobber(output)?;
+    }
 
     println!("source {}", path.display());
     println!("output {}", output.display());

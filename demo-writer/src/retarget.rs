@@ -12,12 +12,12 @@
 use crate::bitwriter::{self, NetMessage};
 use crate::frame::*;
 use crate::index::DemoIndex;
+use crate::upgrader::wire::{first_file_header_payload, pb_edit_bytes, pb_opt_bytes, pb_pack_bytes};
 use anyhow::{bail, Context, Result};
 use csgoproto::{
     CDemoFileHeader, CDemoPacket, CnetMsgSignonState, CnetMsgSpawnGroupLoad, CsvcMsgServerInfo,
 };
 use prost::Message;
-use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -66,9 +66,7 @@ fn patch_messages(
                 let mut info = CsvcMsgServerInfo::decode(&message.payload[..])
                     .context("decoding svc_ServerInfo")?;
                 info.map_name = Some(options.map.to_string());
-                if let Some(addon) = options.addon {
-                    info.addon_name = Some(addon.to_string());
-                }
+                info.addon_name = options.addon.map(str::to_owned);
                 // The session config carries its own copy, which drives the loading-screen
                 // title and the maps/<name>_camera_nodes.kv3 lookup.
                 if let Some(config) = info.game_session_config.as_mut() {
@@ -135,8 +133,8 @@ fn patch_messages(
                     state.map_name = Some(options.map.to_string());
                     touched = true;
                 }
-                if let Some(addon) = options.addon {
-                    state.addons = Some(addon.to_string());
+                if options.addon.is_some() || state.addons.is_some() {
+                    state.addons = options.addon.map(str::to_owned);
                     touched = true;
                 }
                 if touched {
@@ -165,23 +163,27 @@ pub fn retarget(
     index: &DemoIndex,
     options: &RetargetOptions,
     destination: &Path,
+    replace: bool,
 ) -> Result<RetargetReport> {
-    let header_frame = index
-        .frames
-        .iter()
-        .find(|f| f.cmd == CMD_FILE_HEADER)
-        .ok_or_else(|| anyhow::anyhow!("demo has no DEM_FileHeader"))?;
-    let old_map = CDemoFileHeader::decode(header_frame.payload(demo))
-        .context("decoding DEM_FileHeader")?
-        .map_name()
-        .to_string();
+    let raw = first_file_header_payload(demo)?;
+    let old_map = CDemoFileHeader::decode(&*raw)?.map_name().to_string();
+    let old_addon = pb_opt_bytes(&raw, 10)?.unwrap_or_default();
+    let addon = options.addon.unwrap_or_default().as_bytes();
+    if options.map.is_empty()
+        || options.map.contains("..")
+        || options.map.contains('\\')
+        || options.map.starts_with('/')
+    {
+        bail!("invalid map name");
+    }
     if old_map.is_empty() {
         bail!("source demo does not name a map");
     }
-    if old_map == options.map {
+    if old_map == options.map && old_addon == addon {
         bail!("source demo is already on {}", options.map);
     }
 
+    let protocol = crate::serverinfo::find(demo, index)?.and_then(|s| s.info.protocol);
     let mut report = RetargetReport {
         output_bytes: 0,
         file_header_patched: false,
@@ -192,9 +194,12 @@ pub fn retarget(
         packets_rewritten: 0,
     };
 
-    let file =
-        File::create(destination).with_context(|| format!("creating {}", destination.display()))?;
-    let mut out = BufWriter::with_capacity(1 << 20, file);
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = BufWriter::with_capacity(1 << 20, temp.as_file_mut());
     let mut offset: u64 = 0;
     let mut file_info_offset = 0u64;
     let mut spawn_groups_offset = 0u64;
@@ -213,14 +218,36 @@ pub fn retarget(
         }
 
         // FileHeader: metadata only, but keep it consistent with what we load.
-        if frame.cmd == CMD_FILE_HEADER && !frame.compressed {
-            let mut header = CDemoFileHeader::decode(frame.payload(demo))?;
-            header.map_name = Some(options.map.to_string());
-            if let Some(addon) = options.addon {
-                header.addons = Some(addon.to_string());
+        if frame.cmd == CMD_FILE_HEADER {
+            let mut payload = pb_edit_bytes(&raw, 5, |_| Ok(options.map.as_bytes().to_vec()))?;
+            if pb_opt_bytes(&raw, 10)?.is_some() {
+                payload = pb_edit_bytes(&payload, 10, |_| Ok(addon.to_vec()))?;
+            } else if !addon.is_empty() {
+                payload.extend(pb_pack_bytes(10, addon));
             }
-            let mut payload = Vec::with_capacity(header.encoded_len());
-            header.encode(&mut payload)?;
+            // A compatibility patch belongs to the old stock map. Preserve
+            // its source marker but do not force that patch on a new target.
+            if let (Some(server), Some((patch, _))) =
+                (protocol, crate::maps::original_version(&raw))
+            {
+                if crate::upgrader::wire::pb_opt_varint(&raw, 2)? == Some(u64::from(patch))
+                    && server > 0
+                    && server as u32 != patch
+                {
+                    payload =
+                        crate::upgrader::wire::pb_edit_varint(&payload, 2, |_| Ok(server as u64))?;
+                }
+            }
+            let payload = crate::history::append(
+                demo,
+                &payload,
+                "map_swap",
+                serde_json::json!({
+                    "from": old_map, "from_addon": std::str::from_utf8(old_addon)?,
+                    "to": options.map, "to_addon": options.addon, "sky":options.sky,
+                    "keep_manifests":options.keep_manifests
+                }),
+            )?;
             let head = frame_header(frame.cmd, false, frame.tick_raw, payload.len() as u32);
             out.write_all(&head)?;
             out.write_all(&payload)?;
@@ -276,13 +303,21 @@ pub fn retarget(
         bail!("output exceeds the u32 range the short-header pointers use");
     }
 
-    let mut file = out.into_inner().context("flushing output")?;
+    let file = out
+        .into_inner()
+        .map_err(|e| e.into_error())
+        .context("flushing output")?;
     file.seek(SeekFrom::Start(8))?;
     file.write_all(&(file_info_offset as u32).to_le_bytes())?;
     file.write_all(&(spawn_groups_offset as u32).to_le_bytes())?;
     file.flush()?;
     file.sync_all()?;
 
+    if replace {
+        temp.persist(destination)?;
+    } else {
+        temp.persist_noclobber(destination)?;
+    }
     report.output_bytes = offset;
     Ok(report)
 }

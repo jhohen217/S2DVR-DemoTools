@@ -204,9 +204,23 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 		std::fs::create_dir_all(parent)?;
 		let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
 		ensure!(!crate::io_ops::is_archive(out), "playback copies must be uncompressed");
-		tmp.write_all(&demo_writer::map_demo(&args.demo)?)?;
+		let original = demo_writer::map_demo(&args.demo)?;
+		let mut bytes = original.to_vec();
+		let edited = edited_header(&h, source)?;
+		bytes[h.offset..h.offset + edited.len()].copy_from_slice(&edited);
+		let bytes = demo_writer::history::record(
+			&original,
+			bytes,
+			"map_version",
+			serde_json::json!({"from_patch":h.patch,"to_patch":source,"workshop_id":choice.map(|c|c.1),"compatible_through":choice.map(|c|c.0)}),
+		)?;
+		tmp.write_all(&bytes)?;
 		tmp.flush()?;
-		patch(tmp.path(), &h, source)?;
+		let checked = read(tmp.path())?;
+		ensure!(
+			checked.patch == source && checked.server == h.server,
+			"map version readback failed"
+		);
 		tmp.persist_noclobber(out)?;
 	}
 	Ok(())

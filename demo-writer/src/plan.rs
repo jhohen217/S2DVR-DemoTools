@@ -434,6 +434,7 @@ mod tests {
             synthetic_frame(10, CMD_STOP, 2, 0),
         ];
         let index = DemoIndex {
+            source_sha: Default::default(),
             file_len: 1100,
             header_file_info_offset: 0,
             header_spawn_groups_offset: 0,

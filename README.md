@@ -41,6 +41,18 @@ New conversions use current CS2 model paths and resource IDs. For older clients 
 
 Run `s2dvr-upgrade metadata clip.dem` to read the DemoTools release used for the last trim, protocol upgrade and model repair. Starting in v1.6.0, each operation updates its own optional protobuf header field (51002, 51003 and 51004 respectively). Each contains `S2DT`, byte `01` and the release string from `VERSION`. Unknown versions appear as `null`. A pass-through preserves the existing fields. The metadata is descriptive and can be removed by other software. It contains no filenames, local paths or timestamps.
 
+### Edit history
+
+Starting with v1.7.0, the same command also reports `source_sha256`, `original_map`, `edits`, `edited` and `synthetic_gameplay`. Keep a clean copy and write each creative edit to a separate output. The first tracked operation records the SHA-256 of its uncompressed input demo and the map identity available then. A historical Workshop item describes a compatible patch range. Its optional CRC identifies the local Workshop file, which may differ from the exact server build.
+
+Each operation adds its version, input SHA-256 and a summary. Ticks refer to that operation's input. The history distinguishes three cases.
+
+- Trims, upgrades, compatibility map selection and repairs record processing without marking gameplay edited.
+- Map swaps and injected lights mark the copy edited. Light entries describe the donor, snapshot digest, target entity and injection points.
+- Synthetic inspections, switches, suppressions and general entity edits also set `synthetic_gameplay`. The collection writer keeps these clips browsable and excludes them from map and weapon totals.
+
+The demo header stores this history in length-delimited field 51005 as `S2EH`, byte `01` and UTF-8 JSON. Writers reject unreadable history or history over 512 KiB. The records summarize changes and cannot undo edits or authenticate a recording. They cannot reconstruct earlier edits to unstamped files. Read-only commands and pass-through copies add no operations.
+
 DuckDB schema 7 adds nullable `demo_sources.map_metadata` JSON. S2R stores a `map_metadata` object. Both record the map, source patch and build, custom-map flag, compatibility ceiling, Workshop ID and the Workshop map CRC32 when present locally. Existing catalogs migrate without guessing missing values. Reimport from the original demo to populate missing provenance.
 
 ## Compressed recordings

@@ -305,6 +305,36 @@ struct ConvertedDemo {
 	total_elapsed: Duration,
 }
 
+// The converter and model repair both rebuild the header frame and trailer offsets.
+// Supply the annotated payload only to the writing pass. Passthrough stays exact.
+fn annotate<'a>(
+	demo: &mut Demo<'a>,
+	input: &[u8],
+	scratch: &'a mut Vec<u8>,
+	kind: &str,
+	details: serde_json::Value,
+) -> Result<()> {
+	let frame = demo
+		.frames
+		.iter_mut()
+		.find(|f| f.cmd == demo::cmd::FILE_HEADER)
+		.context("missing demo header")?;
+	let updated = demo_writer::history::append(input, &frame.data()?, kind, details)?;
+	let encoded = demo_writer::upgrader::wire::encode_frame(
+		u64::from(frame.cmd) | if frame.compressed { 64 } else { 0 },
+		frame.tick as u64,
+		&updated,
+	)?;
+	*scratch = encoded;
+	let mut pos = 0;
+	for _ in 0..3 {
+		demo::pb::read_varint(scratch, &mut pos).context("bad encoded header")?;
+	}
+	frame.bytes = scratch;
+	frame.payload = &scratch[pos..];
+	Ok(())
+}
+
 fn convert_demo(
 	input_path: &Path,
 	out_path: &Path,
@@ -313,7 +343,8 @@ fn convert_demo(
 ) -> Result<ConvertedDemo> {
 	anyhow::ensure!(!io_ops::is_archive(out_path), "conversion writes uncompressed .dem files");
 	let map = demo_writer::map_demo(input_path)?;
-	let demo = Demo::parse(&map).with_context(|| format!("parse {}", input_path.display()))?;
+	let mut header = Vec::new();
+	let mut demo = Demo::parse(&map).with_context(|| format!("parse {}", input_path.display()))?;
 
 	let (_, patch) = map_version::protocols(&demo)?;
 	let total_start = Instant::now();
@@ -343,6 +374,13 @@ fn convert_demo(
 			total_elapsed: total_start.elapsed(),
 		});
 	}
+	annotate(
+		&mut demo,
+		&map,
+		&mut header,
+		"upgrade",
+		serde_json::json!({"from":patch,"to":convert::TARGET_PATCH,"map_compat":options.map_compat}),
+	)?;
 	let (partial, file) = PartialFile::create(out_path)?;
 	let parallel_check = options.verify == Verify::On && options.threads >= 6;
 	let reader = parallel_check
@@ -423,12 +461,20 @@ fn convert_clip(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 }
 
 fn convert_clip_bytes(input: &[u8], threads: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
-	let demo = Demo::parse(input)?;
+	let mut header = Vec::new();
+	let mut demo = Demo::parse(input)?;
 	let (_, patch) = map_version::protocols(&demo)?;
 	if patch >= convert::TARGET_PATCH as i32 {
 		check_structure(&demo)?;
 		return Ok(input.into());
 	}
+	annotate(
+		&mut demo,
+		input,
+		&mut header,
+		"upgrade",
+		serde_json::json!({"from":patch,"to":convert::TARGET_PATCH,"map_compat":true}),
+	)?;
 	let writer = std::io::Cursor::new(Vec::with_capacity(input.len()));
 	let (writer, _) = convert::upgrade(&demo, writer, Verify::On, threads, &mut |_| {})?;
 	let mut bytes = writer.into_inner();
@@ -834,9 +880,15 @@ fn metadata(path: &Path) -> Result<()> {
 	let bytes = demo_writer::map_demo(path)?;
 	let header = demo_writer::upgrader::wire::first_file_header_payload(&bytes)?;
 	let source = demo_writer::maps::original_version(&header);
+	let history = demo_writer::history::read(&header)?;
 	println!(
 		"{}",
 		serde_json::json!({
+			"source_sha256":history.as_ref().map(|h|&h.source_sha256),
+			"original_map":history.as_ref().map(|h|&h.original_map),
+			"edits":history.as_ref().map(|h|h.edits.as_slice()).unwrap_or_default(),
+			"edited":history.as_ref().is_some_and(|h|h.edited()),
+			"synthetic_gameplay":history.as_ref().is_some_and(|h|h.synthetic()),
 			"trim_version": version(&header, TRIM)?,
 			"upgrade_version": version(&header, UPGRADE)?,
 			"model_repair_version": version(&header, MODEL_REPAIR)?,
@@ -849,7 +901,8 @@ fn metadata(path: &Path) -> Result<()> {
 
 fn repair_models(demo: PathBuf, output: Option<PathBuf>) -> Result<()> {
 	let bytes = demo_writer::map_demo(&demo)?;
-	let src = Demo::parse(&bytes)?;
+	let mut header = Vec::new();
+	let mut src = Demo::parse(&bytes)?;
 	let server = map_version::server(&src)?.context("missing ServerInfo")?;
 	let registered = demo_writer::upgrader::assets::manifest_paths_before_playback(&bytes)?;
 	let paths = port_14155::current_model_paths()?;
@@ -887,6 +940,13 @@ fn repair_models(demo: PathBuf, output: Option<PathBuf>) -> Result<()> {
 			Ok(())
 		};
 		check(&src)?;
+		annotate(
+			&mut src,
+			&bytes,
+			&mut header,
+			"repair_models",
+			serde_json::json!({"retired_paths":stale}),
+		)?;
 		let parent = output
 			.parent()
 			.filter(|p| !p.as_os_str().is_empty())
@@ -941,6 +1001,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
 					.unwrap_or(Path::new("."));
 				std::fs::create_dir_all(parent)?;
 				let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+				let repaired = demo_writer::history::record(
+					&data,
+					repaired,
+					"repair_inspects",
+					serde_json::json!({"restored":count}),
+				)?;
 				tmp.write_all(&repaired)?;
 				tmp.persist_noclobber(&output)?;
 				println!("Restored {count} inspection starts in {}", output.display());

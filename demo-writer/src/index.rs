@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 
 pub struct DemoIndex {
+    pub(crate) source_sha: std::sync::OnceLock<String>,
     pub file_len: u64,
     pub header_file_info_offset: u32,
     pub header_spawn_groups_offset: u32,
@@ -87,6 +88,7 @@ impl DemoIndex {
             .map(|f| f.index);
 
         Ok(DemoIndex {
+            source_sha: Default::default(),
             file_len: demo.len() as u64,
             header_file_info_offset,
             header_spawn_groups_offset,

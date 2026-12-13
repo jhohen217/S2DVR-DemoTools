@@ -450,7 +450,14 @@ pub fn insert(
         weapon,
         until,
     )?;
-    Ok((apply(demo, source, writes)?, report))
+    let edited = apply(demo, source, writes)?;
+    let edited = crate::history::record(
+        demo,
+        edited,
+        "weapon_switch",
+        serde_json::json!({"pawn":pawn,"switch":report}),
+    )?;
+    Ok((edited, report))
 }
 
 #[cfg(test)]

@@ -35,6 +35,18 @@ Round numbers follow the live match after restarts. Earlier labels may include a
 
 Run `s2dvr-upgrade metadata clip.dem` to read the DemoTools release used for the last trim, protocol upgrade and model repair. Starting in v1.6.0, each operation updates its own optional protobuf header field (51002, 51003 and 51004 respectively). Each contains `S2DT`, byte `01` and the release string from `VERSION`. Unknown versions appear as `null`. A pass-through preserves the existing fields. The metadata is descriptive and can be removed by other software. It contains no filenames, local paths or timestamps.
 
+### Edit history
+
+Starting with v1.7.0, the same command also reports `source_sha256`, `original_map`, `edits`, `edited` and `synthetic_gameplay`. Keep a clean copy and write each creative edit to a separate output. The first tracked operation records the SHA-256 of its uncompressed input demo and the map identity available then. A historical Workshop item describes a compatible patch range. Its optional CRC identifies the local Workshop file, which may differ from the exact server build.
+
+Each operation adds its version, input SHA-256 and a summary. Ticks refer to that operation's input. The history distinguishes three cases.
+
+- Trims, upgrades, compatibility map selection and repairs record processing without marking gameplay edited.
+- Map swaps and injected lights mark the copy edited. Light entries describe the donor, snapshot digest, target entity and injection points.
+- Synthetic inspections, switches, suppressions and general entity edits also set `synthetic_gameplay`. The collection writer keeps these clips browsable and excludes them from map and weapon totals.
+
+The demo header stores this history in length-delimited field 51005 as `S2EH`, byte `01` and UTF-8 JSON. Writers reject unreadable history or history over 512 KiB. The records summarize changes and cannot undo edits or authenticate a recording. They cannot reconstruct earlier edits to unstamped files. Read-only commands and pass-through copies add no operations.
+
 - Conversions request the compatible historical stock map by default when a mapping exists. Steam access and a Workshop download may be required. Use `--no-map-compat` on a file or folder conversion for the current map. Both modes retain the recording patch and build. For older conversions use `s2dvr-upgrade map-version converted.dem --source match.dem -o playback.dem`, then `s2dvr-upgrade verify playback.dem --map-compat`.
 - s2dvr-upgrade repair-inspects earlier-14201.dem -o repaired.dem recovers inspection starts from retained input history before map rewriting. Missing inputs and exact original poses cannot be inferred reliably. Conversion and trimming order can affect reconstructed poses.
 - The 14201 conversion target and external profile overrides are retired. DemoWriter consumers discover s2dvr-upgrade beside their executable or via an absolute S2DVR_VERSION_UPGRADE path. Plain trimming needs no helper.

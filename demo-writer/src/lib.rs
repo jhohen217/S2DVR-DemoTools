@@ -4,6 +4,7 @@ mod bitwriter;
 mod boundary;
 mod cli;
 mod frame;
+pub mod history;
 mod index;
 pub mod maps;
 mod plan;
@@ -269,7 +270,7 @@ pub fn remap_restore_pawn_mesh_groups(
         ..Default::default()
     };
     let (out, stats) = rewrite_restore_entity_fields(demo, edit)?;
-    for id in expected_ids {
+    for &id in &expected_ids {
         ensure!(
             stats
                 .pawn_mesh_group_masks_matched
@@ -286,7 +287,12 @@ pub fn remap_restore_pawn_mesh_groups(
         stats.identity_failures
     );
     Ok((
-        out,
+        history::record(
+            demo,
+            out,
+            "mesh_groups",
+            serde_json::json!({"entities":expected_ids}),
+        )?,
         PawnMeshGroupRemapStats {
             matched: stats.pawn_mesh_group_masks_matched,
             rewritten: stats.pawn_mesh_group_masks_rewritten,
@@ -622,6 +628,57 @@ pub fn apply_scheduled_entity_writes_stage6_chunked_with_builder(
     precomputed_events: Option<&[boundary::EntityEvent]>,
     hooks: &Stage6FrameHooks<'_>,
 ) -> anyhow::Result<(Stage6ChunkedOutput, usize, usize)> {
+    let summary = entity_summary(create_writes.iter().chain(&ordinary_writes));
+    let mut ticks: Vec<_> = hooks.extra_net_messages_by_tick.keys().copied().collect();
+    ticks.sort_unstable();
+    let (mut output, creates, updates) = scheduled_chunks(
+        demo,
+        idx,
+        builder,
+        create_writes,
+        ordinary_writes,
+        opts,
+        precomputed_events,
+        hooks,
+    )?;
+    if creates + updates > 0 || hooks.has_any_work() {
+        history::record_chunks(
+            demo,
+            idx,
+            &mut output,
+            serde_json::json!({"fields":summary,"creates":creates,"updates":updates,
+            "injection_ticks":ticks,"patched_frames":hooks.packet_patch_frames.len(),"class_drops":hooks.drop_class_ids.len(),
+            "manifest_patch":hooks.patch_string_and_manifest_frames,"event_patches":hooks.fire_bullets_patch_ticks.len()}),
+        )?;
+    }
+    Ok((output, creates, updates))
+}
+
+fn entity_summary<'a>(writes: impl Iterator<Item = &'a ScheduledFieldWrite>) -> serde_json::Value {
+    let mut entities = std::collections::BTreeMap::new();
+    for w in writes {
+        let entry = entities
+            .entry((w.entity_id, w.class_id, w.serial))
+            .or_insert((w.tick, w.tick, 0usize));
+        entry.0 = entry.0.min(w.tick);
+        entry.1 = entry.1.max(w.tick);
+        entry.2 += 1;
+    }
+    serde_json::Value::Array(entities.into_iter().map(|((id,class,serial),(first,last,count))|
+        serde_json::json!({"entity":id,"class_id":class,"serial":serial,"first_tick":first,"last_tick":last,"writes":count})).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scheduled_chunks(
+    demo: &[u8],
+    idx: &index::DemoIndex,
+    builder: &boundary::BoundaryBuilder,
+    create_writes: Vec<ScheduledFieldWrite>,
+    ordinary_writes: Vec<ScheduledFieldWrite>,
+    opts: ScheduledWriteOptions,
+    precomputed_events: Option<&[boundary::EntityEvent]>,
+    hooks: &Stage6FrameHooks<'_>,
+) -> anyhow::Result<(Stage6ChunkedOutput, usize, usize)> {
     use anyhow::ensure;
     let create_count = create_writes.len();
     let ordinary_count = ordinary_writes.len();
@@ -919,6 +976,7 @@ fn apply_scheduled_entity_writes_mode(
     use anyhow::ensure;
     ensure!(!writes.is_empty(), "scheduled write list is empty");
     validate_scheduled_writes_group(&writes)?;
+    let summary = entity_summary(writes.iter());
     let expected = writes.len();
     let edit = boundary::EntityEdit {
         from_tick: i32::MIN,
@@ -940,6 +998,13 @@ fn apply_scheduled_entity_writes_mode(
         "{} entity packet rewrites failed readback",
         stats.identity_failures
     );
+    let out = history::record(
+        demo,
+        out,
+        "entity_edit",
+        serde_json::json!({"fields":summary,"allow_create":allow_create_writes,
+        "create_only":create_only,"replace_delta":replace_delta_writes}),
+    )?;
     Ok((out, stats.scheduled_writes))
 }
 
@@ -963,6 +1028,7 @@ pub fn seed_restore_hud_weapon_state(
     demo: &[u8],
     seed: HudWeaponStateSeed,
 ) -> anyhow::Result<Vec<u8>> {
+    let details = serde_json::json!({"entity":seed.entity_id,"tick":seed.tick});
     use anyhow::ensure;
     ensure!(
         seed.entity_id == 808
@@ -989,6 +1055,7 @@ pub fn seed_restore_hud_weapon_state(
         stats.identity_failures == 0,
         "entity packet readback failed"
     );
+    let out = history::record(demo, out, "hud_state", details)?;
     Ok(out)
 }
 
@@ -1003,6 +1070,7 @@ pub fn seed_restore_default_controller(
     target_path: i32,
     expected_handle: u32,
 ) -> anyhow::Result<(Vec<u8>, usize)> {
+    let details = serde_json::json!({"entity":entity_id,"class":class_id,"source_field":source_path,"target_field":target_path});
     use anyhow::ensure;
     let edit = boundary::EntityEdit {
         default_controller_seed: Some(boundary::DefaultControllerSeed {
@@ -1026,6 +1094,7 @@ pub fn seed_restore_default_controller(
         "{} packet identity verification failures",
         stats.identity_failures
     );
+    let out = history::record(demo, out, "controller", details)?;
     Ok((out, stats.default_controller_seeds))
 }
 
@@ -1036,6 +1105,8 @@ pub fn seed_restore_weapon_timing(
     demo: &[u8],
     seed: boundary::WeaponTimingSeed,
 ) -> anyhow::Result<(Vec<u8>, usize, usize)> {
+    let details =
+        serde_json::json!({"entity":seed.entity_id,"start":seed.switch_tick,"end":seed.end_tick});
     use anyhow::ensure;
     ensure!(
         seed.end_tick - seed.switch_tick == 31,
@@ -1062,6 +1133,7 @@ pub fn seed_restore_weapon_timing(
         "{} packet identity verification failures",
         stats.identity_failures
     );
+    let out = history::record(demo, out, "weapon_timing", details)?;
     Ok((out, stats.weapon_timing_ticks, stats.weapon_timing_fields))
 }
 
@@ -1162,7 +1234,12 @@ pub fn duplicate_restore_checkpoint_packet(
         rewritten.frames.len() == idx.frames.len() + 1,
         "diagnostic packet insertion did not add exactly one frame"
     );
-    Ok(out)
+    history::record(
+        demo,
+        out,
+        "duplicate_checkpoint",
+        serde_json::json!({"tick":checkpoint_tick}),
+    )
 }
 
 /// Experimental helper for cross-build demo restoration probes.
@@ -1303,6 +1380,7 @@ pub fn remap_restore_model_fields(
     demo: &[u8],
     mappings: &[(u64, u64)],
 ) -> anyhow::Result<(Vec<u8>, usize)> {
+    let details = serde_json::json!({"mappings":mappings});
     use anyhow::ensure;
     let map = mappings
         .iter()
@@ -1322,6 +1400,7 @@ pub fn remap_restore_model_fields(
         stats.models_rewritten > 0,
         "no model fields matched the mapping"
     );
+    let out = history::record(demo, out, "model_remap", details)?;
     Ok((out, stats.models_rewritten))
 }
 
@@ -1357,6 +1436,7 @@ pub fn seed_restore_pose_fields(
     demo: &[u8],
     seed: RestorePoseSeed,
 ) -> anyhow::Result<(Vec<u8>, usize)> {
+    let details = serde_json::json!({"entity":seed.entity_id,"first_tick":seed.donor_dynamic_by_tick.keys().min(),"last_tick":seed.donor_dynamic_by_tick.keys().max()});
     use anyhow::ensure;
     ensure!(
         !seed.topology.is_empty() && !seed.dynamic.is_empty(),
@@ -1413,6 +1493,7 @@ pub fn seed_restore_pose_fields(
             "pinned AG2 graft did not apply every scheduled tick: {} missing (first {:?}), {} unexpected (first {:?})",
             missing.len(), &missing[..missing.len().min(24)], extra.len(), &extra[..extra.len().min(24)]);
     }
+    let out = history::record(demo, out, "pose", details)?;
     Ok((out, stats.pose_seeds))
 }
 
@@ -2584,7 +2665,14 @@ pub fn insert_checkpoint_entities(
 ) -> anyhow::Result<(Vec<u8>, Vec<(i32, u32, u32)>)> {
     let idx = index::DemoIndex::build(demo)?;
     let builder = boundary::BoundaryBuilder::new_schema_only(demo)?;
-    builder.insert_checkpoint_entities(demo, &idx, checkpoint_tick, ids)
+    let (out, changes) = builder.insert_checkpoint_entities(demo, &idx, checkpoint_tick, ids)?;
+    let out = history::record(
+        demo,
+        out,
+        "insert_checkpoint_entities",
+        serde_json::json!({"tick":checkpoint_tick,"entities":ids}),
+    )?;
+    Ok((out, changes))
 }
 
 /// Materialise the first ordinary DEM_Packet at `tick` (a full, non-delta entity update) over
@@ -2596,7 +2684,14 @@ pub fn materialise_packet_entities(
 ) -> anyhow::Result<(Vec<u8>, Vec<(i32, u32, u32)>)> {
     let idx = index::DemoIndex::build(demo)?;
     let builder = boundary::BoundaryBuilder::new_schema_only(demo)?;
-    builder.materialise_packet_entities(demo, &idx, tick, ids)
+    let (out, changes) = builder.materialise_packet_entities(demo, &idx, tick, ids)?;
+    let out = history::record(
+        demo,
+        out,
+        "materialise_packet_entities",
+        serde_json::json!({"tick":tick,"entities":ids}),
+    )?;
+    Ok((out, changes))
 }
 
 /// Experimental same-schema static light snapshot.
@@ -2611,7 +2706,20 @@ pub fn light_inject(
     donor: &[u8],
     snapshot: &serde_json::Value,
 ) -> anyhow::Result<(Vec<u8>, serde_json::Value)> {
-    let (output, report) = boundary::light_inject(demo, donor, snapshot, 2047)?;
+    let (output, mut report) = boundary::light_inject(demo, donor, snapshot, 2047)?;
+    let output = history::record(
+        demo,
+        output,
+        "light_inject",
+        serde_json::json!({
+            "donor_sha256":upgrader::wire::sha256_upper(donor),
+            "snapshot_sha256":upgrader::wire::sha256_upper(&serde_json::to_vec(snapshot)?),
+            "donor_entity":snapshot["entity"], "donor_tick":snapshot["tick"],
+            "new_entity":report["new_entity"], "class_id":report["class_id"],
+            "class_name":snapshot["class_name"], "injected":report["injected"]
+        }),
+    )?;
+    report["output_bytes"] = output.len().into();
     let index = index::DemoIndex::build(&output)?;
     for check in index.structural_report() {
         anyhow::ensure!(check.passed, "{}: {}", check.name, check.detail);

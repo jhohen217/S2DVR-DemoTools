@@ -327,6 +327,8 @@ fn write_trailers_vec(
 }
 
 fn maybe_rewrite_file_header(
+    index: &DemoIndex,
+    plan: &TrimPlan,
     demo: &[u8],
     frame: &FrameRef,
     shift: i32,
@@ -342,6 +344,19 @@ fn maybe_rewrite_file_header(
     let payload = payload_into(demo, frame, &mut snap::raw::Decoder::new(), &mut buf)?;
     let shifted = if shift != 0 { shift_header_tick(payload, shift)? } else { None };
     let header = stamp_trim(shifted.as_deref().unwrap_or(payload))?;
+    let sha = index
+        .source_sha
+        .get_or_init(|| crate::upgrader::wire::sha256_upper(demo));
+    let header = crate::history::append_hashed(
+        demo,
+        &header,
+        "trim",
+        serde_json::json!({
+            "start_tick":plan.requested_start_tick,"end_tick":plan.requested_end_tick,
+            "tick_shift":shift,"checkpoint_tick":plan.checkpoint_tick
+        }),
+        sha,
+    )?;
     Ok(Some(if frame.compressed {
         snap::raw::Encoder::new().compress_vec(&header)?
     } else {
@@ -721,7 +736,7 @@ pub(crate) fn write_prepared_bytes_with_anim(
                 } else {
                     None
                 };
-                let rewritten_header = maybe_rewrite_file_header(demo, frame, shift)?;
+                let rewritten_header = maybe_rewrite_file_header(index, &plan, demo, frame, shift)?;
                 push_rewritten_frame(&mut out, demo, frame, new_tick, rewritten_header.as_deref());
             }
 
@@ -813,7 +828,7 @@ pub(crate) fn write_prepared_bytes_with_anim(
                         continue;
                     }
                 }
-                let rewritten_header = maybe_rewrite_file_header(demo, frame, shift)?;
+                let rewritten_header = maybe_rewrite_file_header(index, &plan, demo, frame, shift)?;
                 push_rewritten_frame(&mut out, demo, frame, new_tick, rewritten_header.as_deref());
             }
 
@@ -987,7 +1002,7 @@ fn write_trimmed_into<W: Write + Seek>(
 
         // The FileHeader carries the anchor that maps demo ticks onto server ticks, so it
         // has to move by the same amount the timeline did.
-        let rewritten_header = maybe_rewrite_file_header(demo, frame, shift)?;
+        let rewritten_header = maybe_rewrite_file_header(index, &plan, demo, frame, shift)?;
 
         match (new_tick, rewritten_header) {
             (None, None) => {

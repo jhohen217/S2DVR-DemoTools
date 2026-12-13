@@ -21,13 +21,15 @@ pub(super) enum Command {
     },
 }
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path)
         .with_context(|| format!("create {} (output must be new)", path.display()))?;
-    file.write_all(data)?;
-    file.sync_all()?;
     Ok(())
 }
 pub(super) fn run(command: &Command) -> Result<()> {

@@ -465,7 +465,14 @@ pub fn insert_frames(
     if window.lead < window.offset {
         accelerate(&source.builder, &source.timeline, &mut writes, &report)?;
     }
-    Ok((apply(demo, source, writes)?, report))
+    let edited = apply(demo, source, writes)?;
+    let edited = crate::history::record(
+        demo,
+        edited,
+        "weapon_inspect",
+        serde_json::json!({"pawn":pawn,"windows":report,"frames":bounds,"fps":fps,"lead_in_ticks":lead}),
+    )?;
+    Ok((edited, report))
 }
 
 /// Start inspections at demo ticks. Duration is a maximum in ticks, not a playback speed.
@@ -477,7 +484,14 @@ pub fn insert(
 ) -> Result<(Vec<u8>, Vec<Inspection>)> {
     let source = scan(demo, pawn, FIELDS)?;
     let (writes, report) = plan(&source.timeline, ticks, duration)?;
-    Ok((apply(demo, source, writes)?, report))
+    let edited = apply(demo, source, writes)?;
+    let edited = crate::history::record(
+        demo,
+        edited,
+        "weapon_inspect",
+        serde_json::json!({"pawn":pawn,"windows":report,"duration_ticks":duration}),
+    )?;
+    Ok((edited, report))
 }
 
 fn apply(demo: &[u8], source: Source, writes: Vec<ScheduledFieldWrite>) -> Result<Vec<u8>> {
@@ -488,7 +502,8 @@ fn apply(demo: &[u8], source: Source, writes: Vec<ScheduledFieldWrite>) -> Resul
         timeline,
         fields,
     } = source;
-    let (out, _, _) = crate::apply_scheduled_entity_writes_combined_with_builder(
+    // The public operation adds its specific semantic record after verification.
+    let (chunks, _, _) = crate::scheduled_chunks(
         demo,
         &index,
         &builder,
@@ -499,7 +514,9 @@ fn apply(demo: &[u8], source: Source, writes: Vec<ScheduledFieldWrite>) -> Resul
             ..Default::default()
         },
         Some(&events),
+        &crate::Stage6FrameHooks::default(),
     )?;
+    let out = chunks.into_bytes();
     drop((index, builder, events));
     let candidate = DemoIndex::build(&out)?;
     let verify = || {

@@ -41,7 +41,12 @@ fn installed(dir: &Path) -> Result<Table> {
 }
 
 pub fn select(table: &Table, map: &str, patch: u32) -> Result<Option<(u32, u64)>> {
+    Ok(range(table, map, patch)?.1)
+}
+
+fn range(table: &Table, map: &str, patch: u32) -> Result<(Option<u32>, Option<(u32, u64)>)> {
     let mut result = None;
+    let mut floor = None;
     for (version, &id) in table.get(map).into_iter().flatten() {
         let digits = version
             .split('.')
@@ -55,11 +60,14 @@ pub fn select(table: &Table, map: &str, patch: u32) -> Result<Option<(u32, u64)>
             "invalid map entry {version}"
         );
         let ceiling = 10000 + minor * 100 + sub * 10 + rev;
+        if ceiling < patch {
+            floor = Some(floor.unwrap_or(0u32).max(ceiling + 1));
+        }
         if patch <= ceiling && result.is_none_or(|(p, _)| ceiling < p) {
             result = Some((ceiling, id));
         }
     }
-    Ok(result)
+    Ok((floor, result))
 }
 
 pub struct Catalog {
@@ -210,21 +218,33 @@ fn workshop_crc(map: &str, id: u64) -> Option<u32> {
 }
 
 pub fn metadata(data: &[u8]) -> Result<serde_json::Value> {
+    let mut map = identity(data)?;
+    if let Some(history) = crate::history::read(&first_file_header_payload(data)?)? {
+        if history.edits.iter().any(|e| e.operation == "map_swap") {
+            // Do not use the original map's compatibility range for a retarget.
+            map["source_patch"] = serde_json::json!(read_demo_header(data)?.network_protocol);
+        }
+        map["history"] = history.summary();
+    }
+    Ok(map)
+}
+pub(crate) fn identity(data: &[u8]) -> Result<serde_json::Value> {
     let payload = first_file_header_payload(data)?;
     let h = read_demo_header(data)?;
     let (patch, build) = original_version(&payload)
         .unwrap_or((h.network_protocol, h.build_number.unwrap_or_default()));
     let custom =
         h.map_name.contains('/') || pb_opt_bytes(&payload, 10)?.is_some_and(|b| !b.is_empty());
-    let choice = if custom {
-        None
+    let (floor, choice) = if custom {
+        (None, None)
     } else {
-        lookup(None, &h.map_name, patch)?
+        range(&automatic().versions, &h.map_name, patch)?
     };
     let crc = choice.and_then(|(_, id)| workshop_crc(&h.map_name, id));
     Ok(
         serde_json::json!({"map":h.map_name,"workshop_map_crc32":crc,"source_patch":patch,"source_build":build,
-        "custom_map":custom,"compatible_through":choice.map(|v|v.0),"workshop_id":choice.map(|v|v.1)}),
+        "addon":pb_opt_bytes(&payload,10)?.and_then(|b|std::str::from_utf8(b).ok()).filter(|s|!s.is_empty()),
+        "custom_map":custom,"compatible_from":floor.filter(|_|choice.is_some()),"compatible_through":choice.map(|v|v.0),"workshop_id":choice.map(|v|v.1)}),
     )
 }
 

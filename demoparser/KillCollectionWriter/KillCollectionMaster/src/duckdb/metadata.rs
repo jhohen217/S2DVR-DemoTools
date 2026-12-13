@@ -52,15 +52,25 @@ pub fn update_manifest_info(
     Ok(())
 }
 
+// Keep all rows for browsing. Only gameplay aggregates exclude synthetic
+// edits. Use the built-in regex over our serialized boolean to keep the
+// embedded DuckDB build independent of downloadable JSON extensions.
+const ANALYTICS: &str = r#"NOT EXISTS (
+    SELECT 1 FROM demo_sources d WHERE d.demo_name = kill_collections.demo_name
+    AND regexp_matches(d.map_metadata, '"synthetic_gameplay"\s*:\s*true\b')
+)"#;
+
 /// Update map totals by recalculating from the database
 pub fn update_map_totals(conn: &Connection, collection_type: &str) -> DuckResult<()> {
     conn.execute("DELETE FROM map_totals", [])?;
     conn.execute(
-        "INSERT INTO map_totals (map_name, count)
+        &format!(
+            "INSERT INTO map_totals (map_name, count)
             SELECT map_name, COUNT(*) as count
             FROM kill_collections
-            WHERE type = ?
-            GROUP BY map_name",
+            WHERE type = ? AND {ANALYTICS}
+            GROUP BY map_name"
+        ),
         params![collection_type],
     )?;
     Ok(())
@@ -73,17 +83,19 @@ pub fn update_weapon_totals(conn: &Connection, collection_type: &str) -> DuckRes
     // Count every nonempty token but only one exclusive use per collection.
     // Empty tokens still disqualify otherwise exclusive lists, e.g. "a;".
     conn.execute(
-        "INSERT INTO weapon_totals (weapon, count, exclusive_count)
+        &format!(
+            "INSERT INTO weapon_totals (weapon, count, exclusive_count)
          WITH lists AS (
              SELECT string_split(weapons, ';') AS items
-             FROM kill_collections WHERE type = ? AND weapons <> ''
+             FROM kill_collections WHERE type = ? AND weapons <> '' AND {ANALYTICS}
          ), expanded AS (
              SELECT unnest(items) AS weapon, generate_subscripts(items, 1) AS pos,
                     list_unique(items) = 1 AS sole
              FROM lists
          )
          SELECT weapon, count(*), count(*) FILTER (WHERE sole AND pos = 1)
-         FROM expanded WHERE weapon <> '' GROUP BY weapon",
+         FROM expanded WHERE weapon <> '' GROUP BY weapon"
+        ),
         params![collection_type],
     )?;
     Ok(())
@@ -109,4 +121,31 @@ fn totals_count_occurrences_and_exclusive_collections_separately() {
         .collect::<DuckResult<_>>()
         .unwrap();
     assert_eq!(rows, [("a".into(), 3, 1), ("b".into(), 3, 1)]);
+}
+
+#[test]
+fn synthetic_clips_stay_browsable_but_out_of_gameplay_totals() {
+    let conn = Connection::open_in_memory().unwrap();
+    super::schema::initialize_tables(&conn).unwrap();
+    conn.execute_batch(
+        r#"INSERT INTO kill_collections (steam_id,demo_name,round,type,map_name,weapons)
+        VALUES ('1','original',1,'ACE','de_train','a'), ('1','lit',1,'ACE','de_train','a'),
+               ('1','fake',1,'ACE','de_train','b');
+        INSERT INTO demo_sources (demo_name,source_path,size_bytes,modified_ns,map_metadata)
+        VALUES ('lit','lit.dem',42,0,'{"history":{"synthetic_gameplay":false}}'),
+               ('fake','fake.dem',42,0,'{"history":{"synthetic_gameplay": true}}')"#,
+    )
+    .unwrap();
+    update_map_totals(&conn, "ACE").unwrap();
+    update_weapon_totals(&conn, "ACE").unwrap();
+    for (sql, expected) in [
+        ("select count(*) from kill_collections", 3),
+        ("select count from map_totals", 2),
+        ("select count(*) from weapon_totals where weapon='b'", 0),
+    ] {
+        assert_eq!(
+            conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+            expected
+        );
+    }
 }
