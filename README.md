@@ -115,7 +115,7 @@ The optional collection browser builds with `cargo build --release --locked -p c
 
 To exercise light injection, add `--light donor.dem ENTITY TICK` to the verification command. Choose a static omni, barn or rect light whose class is unused in the upgraded clip. The donor and clip must share a schema and both contain the requested tick. The check reads back the injected entity and compares its fields, allowing the hierarchy ID to change.
 
-Use [the converter guide](cs2-demo-upgrade/README.md), [S2R format](demoparser/docs/S2R_FORMAT.md), [download settings](demoparser/docs/FACEIT_DOWNLOADS.md) and [source provenance](UPSTREAM.toml) for details. Copy config.ini.example to config.ini only if you want local overrides. Keep credentials, recordings and generated databases outside source control.
+Use [the converter guide](cs2-demo-upgrade/README.md), [S2R format](demoparser/docs/S2R_FORMAT.md), [download settings](demoparser/docs/FACEIT_DOWNLOADS.md) and [source provenance](UPSTREAM.toml) for details. For local overrides place config.ini beside the parser or in its working directory. The Windows build script also copies an existing demoparser/config.ini to the local release directory and excludes it from the distribution archive. Direct Cargo builds leave local settings alone. Keep credentials, recordings and generated databases outside source control.
 
 ## Source and licenses
 

@@ -21,6 +21,14 @@ try {
         Join-Path $metadata.target_directory "release\$tool.exe"
     }
     Invoke-ToolCargo $buildArgs
+
+    # Local settings belong to the build output only. Watching a missing
+    # config.ini from build.rs invalidated every incremental parser build.
+    $localConfig = Join-Path $PSScriptRoot 'demoparser/config.ini'
+    if (Test-Path -LiteralPath $localConfig -PathType Leaf) {
+        $configDest = Join-Path $metadata.target_directory 'release/config.ini'
+        Copy-Item -LiteralPath $localConfig -Destination $configDest -Force
+    }
     if ($Test) {
         Invoke-ToolCargo @('test','--locked','--lib','-p','demo-writer','--features','research')
         Invoke-ToolCargo @('test','--locked','-p','cs2-demo-upgrade','-p','cs2-demo-upgrade-core','-p','extract-ref','-p','cs2-demo-upgrade-wasm')
