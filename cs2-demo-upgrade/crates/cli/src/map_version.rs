@@ -1,9 +1,9 @@
 //! Keep the server protocol modern while selecting the original map in CS2.
-use crate::io_ops::{ensure_distinct_output};
+use crate::io_ops::ensure_distinct_output;
 use anyhow::{Context, Result, ensure};
 use cs2_demo_upgrade_core::demo::{Demo, cmd};
 use demo_writer::upgrader::wire::*;
-use std::io::{ Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
@@ -53,18 +53,33 @@ pub(crate) fn server(demo: &Demo<'_>) -> Result<Option<u32>> {
 	Ok(protocol)
 }
 
+/// Reject accidental or forged mismatches before choosing passthrough.
+pub(crate) fn protocols(demo: &Demo<'_>) -> Result<(i32, i32)> {
+	let patch = cs2_demo_upgrade_core::demo::patch_version(demo)?;
+	let Some(server) = server(demo)? else { return Ok((patch, patch)) };
+	if server as i32 != patch {
+		let header = demo.first(cmd::FILE_HEADER).context("missing demo header")?.data()?;
+		ensure!(demo_writer::maps::is_playback_header(&header, server)?, "header and server protocol differ without a verified historical map");
+	}
+	Ok((patch, server as i32))
+}
+
 fn read(path: &Path) -> Result<Header> {
 	let data = demo_writer::map_demo(path)?;
 	let demo = Demo::parse(&data)?;
+	header(&data, &demo)
+}
+
+fn header(data: &[u8], demo: &Demo<'_>) -> Result<Header> {
 	let frame = demo.first(cmd::FILE_HEADER).context("missing demo header")?;
 	ensure!(!frame.compressed, "compressed header cannot be edited in place");
 	let payload = frame.payload;
-	let h = read_demo_header(&data)?;
+	let h = read_demo_header(data)?;
 	Ok(Header {
 		map: h.map_name,
 		patch: h.network_protocol,
 		build: h.build_number,
-		server: server(&demo)?.context("missing signon ServerInfo")?,
+		server: server(demo)?.context("missing signon ServerInfo")?,
 		addon: pb_opt_bytes(payload, 10)?.is_some_and(|v| !v.is_empty()),
 		offset: frame.offset + frame.bytes.len() - payload.len(),
 		payload: payload.to_vec(),
@@ -92,14 +107,19 @@ fn original(source: &Path, target: &Header) -> Result<(u32, Option<u32>)> {
 	Ok((src.patch, src.build))
 }
 
-fn patch(path: &Path, h: &Header, source: u32) -> Result<()> {
+fn edited_header(h: &Header, source: u32) -> Result<Vec<u8>> {
 	ensure!(!h.addon && !h.map.contains('/'), "cannot override custom maps");
 	ensure!(
-		matches!(h.server, 14155 | 14201) && h.server == h.patch && (13948..h.server).contains(&source),
+		matches!(h.server, 14155 | 14201) && (h.server == h.patch || h.patch == source) && (13948..h.server).contains(&source),
 		"expected an upgraded 14155/14201 demo and its older source patch"
 	);
 	let bytes = pb_edit_varint(&h.payload, 2, |_| Ok(u64::from(source)))?;
 	ensure!(bytes.len() == h.payload.len(), "header patch would move demo offsets");
+	Ok(bytes)
+}
+
+fn patch(path: &Path, h: &Header, source: u32) -> Result<()> {
+	let bytes = edited_header(h, source)?;
 	let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
 	file.seek(SeekFrom::Start(h.offset as u64))?;
 	file.write_all(&bytes)?;
@@ -112,9 +132,19 @@ fn patch(path: &Path, h: &Header, source: u32) -> Result<()> {
 	Ok(())
 }
 
+/// Receipt, stdin and trim conversions stay in memory. Only the header varint changes.
+pub(crate) fn apply_clip(data: &mut [u8], source: u32) -> Result<()> {
+	let h = header(data, &Demo::parse(data)?)?;
+	if !h.addon && !h.map.contains('/') && lookup(None, &h.map, source)?.is_some() {
+		let bytes = edited_header(&h, source)?;
+		data[h.offset..h.offset + bytes.len()].copy_from_slice(&bytes);
+	}
+	Ok(())
+}
+
 // Caller owns a private staging file. A missing mapping keeps normal playback.
-pub(crate) fn apply(input: &Path, staged: &Path) -> Result<Option<String>> {
-	let src = read(input)?;
+pub(crate) fn apply(data: &[u8], demo: &Demo<'_>, staged: &Path) -> Result<Option<String>> {
+	let src = header(data, demo)?;
 	if src.addon || src.map.contains('/') {
 		return Ok(None);
 	}
@@ -221,6 +251,10 @@ mod tests {
 
 	#[test]
 	fn only_the_header_changes_and_custom_maps_are_skipped() {
+		let apply = |input: &Path, output: &Path| {
+			let data = std::fs::read(input).unwrap();
+			super::apply(&data, &Demo::parse(&data).unwrap(), output)
+		};
 		let dir = tempfile::tempdir().unwrap();
 		let input = dir.path().join("src.dem");
 		let output = dir.path().join("dst.dem");
@@ -241,7 +275,11 @@ mod tests {
 			assert_eq!(changed.len(), original.len());
 			let end = h.offset + h.payload.len();
 			assert_eq!(&original[end..], &changed[end..]);
-			assert!(apply(&input, &output).is_err());
+			let mut clip = original;
+			apply_clip(&mut clip, 14082).unwrap();
+			assert_eq!(clip, changed);
+			patch(&output, &h, 14082).unwrap();
+			assert_eq!(std::fs::read(&output).unwrap(), changed);
 		}
 	}
 }

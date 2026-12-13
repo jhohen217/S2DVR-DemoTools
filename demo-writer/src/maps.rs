@@ -164,6 +164,20 @@ pub fn original_version(payload: &[u8]) -> Option<(u32, u32)> {
     (13948..=14141).contains(&patch).then_some((patch, build))
 }
 
+/// A split header is valid only for a converted stock map with the original
+/// patch in our marker and a matching Valve compatibility range.
+pub fn is_playback_header(payload: &[u8], server: u32) -> Result<bool> {
+    let Some((patch, _)) = original_version(payload) else { return Ok(false) };
+    if !matches!(server, 14155 | 14201)
+        || pb_opt_varint(payload, 2)? != Some(u64::from(patch))
+        || pb_opt_bytes(payload, 10)?.is_some_and(|a| !a.is_empty())
+    {
+        return Ok(false);
+    }
+    let map = std::str::from_utf8(pb_opt_bytes(payload, 5)?.unwrap_or_default())?;
+    Ok(!map.contains('/') && lookup(None, map, patch)?.is_some())
+}
+
 // The outer VPK advertises the CRC of the exact nested map archive. This is
 // a compatibility asset checksum, not an assertion about the recording server.
 fn workshop_crc(map: &str, id: u64) -> Option<u32> {

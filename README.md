@@ -31,11 +31,13 @@ The upgrader and parser look for Valve's compatibility table in the installed CS
 ```powershell
 .\s2dvr-upgrade.exe map-version .\match.dem
 .\s2dvr-upgrade.exe .\match.dem -o .\converted.dem --verify
-.\s2dvr-upgrade.exe map-version .\converted.dem -o .\playback.dem
-.\s2dvr-upgrade.exe verify .\playback.dem --map-compat
+.\s2dvr-upgrade.exe verify .\converted.dem
+.\s2dvr-upgrade.exe .\match.dem -o .\current-map.dem --no-map-compat
 ```
 
-New conversions retain the recording patch and build in protobuf header field 51001 (S2MV version 1). A missing map name can be recovered from consistent signon ServerInfo messages. Only a separate playback copy or explicit `--map-compat` requests the old map via the original header patch. For earlier conversions, supply `--source original.dem` or `--source-patch 14082` to `map-version` when known. Custom maps are excluded. CS2 playback depends on Steam and map availability.
+New conversions retain the recording patch and build in protobuf header field 51001 (S2MV version 1). A missing map name can be recovered from consistent signon ServerInfo messages. For a stock map with a known compatibility range, conversions (including trim and upgrade) now keep the recording patch in the file header, with protocol 14155 in ServerInfo. CS2 may ask to download the historical map from Workshop. Use `--no-map-compat` for an ordinary file or folder conversion that targets the installed map. The former `--map-compat` flag remains accepted. For earlier conversions, supply `--source original.dem` or `--source-patch 14082` to `map-version` when known. Custom maps are excluded. CS2 playback depends on Steam and map availability.
+
+New conversions use current CS2 model paths and resource IDs. For older clients that still use the phase2 assets, set `$env:S2DVR_LEGACY_MODELS = "1"` before starting the tools. Already upgraded files pass through unchanged. Reconvert the original recording to update model references.
 
 DuckDB schema 7 adds nullable `demo_sources.map_metadata` JSON. S2R stores a `map_metadata` object. Both record the map, source patch and build, custom-map flag, compatibility ceiling, Workshop ID and the Workshop map CRC32 when present locally. Existing catalogs migrate without guessing missing values. Reimport from the original demo to populate missing provenance.
 

@@ -41,8 +41,11 @@ const VERSION: &str = concat!(
 	args_conflicts_with_subcommands = true
 )]
 struct Cli {
-	/// Request a compatible Workshop map in converted playback copies (requires Steam access).
-	#[arg(long, conflicts_with = "out")]
+	/// Use the current stock map instead of requesting the historical Workshop version.
+	#[arg(long, conflicts_with_all = ["out", "map_compat"])]
+	no_map_compat: bool,
+	/// Historical map selection is now the default. Keep the old flag for scripts.
+	#[arg(long, hide = true)]
 	map_compat: bool,
 	#[command(subcommand)]
 	command: Option<Command>,
@@ -128,7 +131,7 @@ impl ConvertOptions {
 			std::num::NonZeroUsize::get,
 		);
 		Self {
-			map_compat: cli.map_compat,
+			map_compat: !cli.no_map_compat,
 			verify: if cli.verify { Verify::On } else { Verify::Off },
 			threads,
 		}
@@ -188,7 +191,7 @@ fn run_verify(path: &Path, map_compat: bool, game_dir: Option<&Path>) -> Result<
 		let (patch, protocol) = map_version::playback_pair(path, game_dir)?;
 		verify::run_for_map_copy(&demo, patch, protocol)
 	} else {
-		verify::run(&demo)
+		verified_report(&demo)?
 	};
 	println!(
 		"frames {}, packets {}, net messages {}",
@@ -304,13 +307,7 @@ fn convert_demo(
 	let map = demo_writer::map_demo(input_path)?;
 	let demo = Demo::parse(&map).with_context(|| format!("parse {}", input_path.display()))?;
 
-	let patch = demo::patch_version(&demo)?;
-	if let Some(server) = map_version::server(&demo)? {
-		anyhow::ensure!(
-			server as i32 == patch,
-			"header and server protocol differ. Use the original input instead of a map playback copy"
-		);
-	}
+	let (_, patch) = map_version::protocols(&demo)?;
 	let total_start = Instant::now();
 	if patch >= convert::TARGET_PATCH as i32 {
 		let verify_elapsed = if options.verify == Verify::On {
@@ -379,7 +376,7 @@ fn convert_demo(
 
 	let mut warnings = collect_warnings(&report);
 	if options.map_compat && report.patch_from != report.patch_to as i32 {
-		warnings.extend(map_version::apply(input_path, partial.path())?);
+		warnings.extend(map_version::apply(&map, &demo, partial.path())?);
 	}
 	partial.commit()?;
 	let total_elapsed = total_start.elapsed();
@@ -397,8 +394,13 @@ fn convert_demo(
 	})
 }
 
+fn verified_report(demo: &Demo<'_>) -> Result<verify::Report> {
+	let (patch, server) = map_version::protocols(demo)?;
+	Ok(if patch == server { verify::run(demo) } else { verify::run_for_map_copy(demo, patch, server) })
+}
+
 fn check_structure(demo: &Demo<'_>) -> Result<()> {
-	let report = verify::run(demo);
+	let report = verified_report(demo)?;
 	anyhow::ensure!(
 		report.ok(),
 		"output failed structural verification: {}",
@@ -414,20 +416,18 @@ fn convert_clip(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 
 fn convert_clip_bytes(input: &[u8], threads: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
 	let demo = Demo::parse(input)?;
-	let patch = demo::patch_version(&demo)?;
-	if let Some(server) = map_version::server(&demo)? {
-		anyhow::ensure!(server as i32 == patch, "map playback copies cannot be converted");
-	}
+	let (_, patch) = map_version::protocols(&demo)?;
 	if patch >= convert::TARGET_PATCH as i32 {
 		check_structure(&demo)?;
 		return Ok(input.into());
 	}
 	let writer = std::io::Cursor::new(Vec::with_capacity(input.len()));
 	let (writer, _) = convert::upgrade(&demo, writer, Verify::On, threads, &mut |_| {})?;
-	let bytes = writer.into_inner();
+	let mut bytes = writer.into_inner();
 	let result = Demo::parse(&bytes)?;
 	convert::check_output(&demo, &result)?;
 	check_structure(&result)?;
+	map_version::apply_clip(&mut bytes, patch as u32)?;
 	Ok(bytes.into())
 }
 

@@ -587,14 +587,25 @@ pub(crate) fn first_file_header_payload(demo: &[u8]) -> Result<std::borrow::Cow<
     bail!("missing DEM_FileHeader");
 }
 
-pub fn read_demo_protocol_from_bytes(demo: &[u8]) -> Result<u32> {
-    let payload = first_file_header_payload(demo)?;
-    for f in pb_fields(&payload)? {
-        if let (2, PbValue::Varint(v)) = (f.number, f.value) {
-            return Ok(v as u32);
-        }
+// The header selects the map. The signon protocol determines whether to convert.
+fn effective_protocol(payload: &[u8], demo: impl FnOnce() -> Result<u32>) -> Result<u32> {
+    let patch = u32::try_from(pb_opt_varint(payload, 2)?.context("DEM_FileHeader missing network_protocol")?)?;
+    if crate::maps::original_version(payload).is_some_and(|(source, _)| source == patch) {
+        let server = demo()?;
+        ensure!(server == patch || crate::maps::is_playback_header(payload, server)?, "invalid playback protocol pair");
+        return Ok(server);
     }
-    bail!("DEM_FileHeader missing network_protocol");
+    Ok(patch)
+}
+
+fn signon_protocol(bytes: &[u8]) -> Result<u32> {
+    let index = crate::index::DemoIndex::build(bytes)?;
+    let found = crate::serverinfo::find(bytes, &index)?.context("missing ServerInfo")?;
+    Ok(u32::try_from(found.info.protocol.context("missing server protocol")?)?)
+}
+
+pub fn read_demo_protocol_from_bytes(demo: &[u8]) -> Result<u32> {
+    effective_protocol(&first_file_header_payload(demo)?, || signon_protocol(demo))
 }
 
 pub fn read_demo_protocol_from_file(path: &Path) -> Result<u32> {
@@ -632,12 +643,7 @@ pub fn read_demo_protocol_from_file(path: &Path) -> Result<u32> {
             } else {
                 raw
             };
-            for f in pb_fields(&payload)? {
-                if let (2, PbValue::Varint(v)) = (f.number, f.value) {
-                    return Ok(v as u32);
-                }
-            }
-            bail!("DEM_FileHeader missing network_protocol");
+            return effective_protocol(&payload, || signon_protocol(&crate::map_demo(path)?));
         }
         let skip = i64::try_from(sz).context("frame size exceeds i64")?;
         reader.seek(SeekFrom::Current(skip))?;

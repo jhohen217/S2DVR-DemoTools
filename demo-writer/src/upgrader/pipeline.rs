@@ -419,7 +419,8 @@ pub fn upgrade_demo_bytes_with_progress<F: Fn(&UpgradeProgress) + Sync>(
 	progress: F,
 ) -> Result<UpgradedDemoData> {
 	let start = Instant::now();
-	let hdr = read_demo_header(src)?;
+	let mut hdr = read_demo_header(src)?;
+	hdr.network_protocol = crate::upgrader::wire::read_demo_protocol_from_bytes(src)?;
 	let modern = hdr.network_protocol >= AG2_PROTOCOL_CUTOFF;
 	ensure!(
 		modern || (MIN_PRE_AG2_PROTOCOL..=LAST_LEGACY_PROTOCOL).contains(&hdr.network_protocol),
@@ -443,7 +444,7 @@ pub fn upgrade_demo_bytes_with_progress<F: Fn(&UpgradeProgress) + Sync>(
 	};
 	let expected = if modern { hdr.network_protocol } else { TARGET_PROTOCOL };
 	ensure!(
-		read_demo_header(&bytes)?.network_protocol == expected,
+		crate::upgrader::wire::read_demo_protocol_from_bytes(&bytes)? == expected,
 		"unexpected converter output protocol"
 	);
 	emit("verify", 2);
@@ -485,7 +486,8 @@ where
 
 	let src_bytes = SourceBytes::open(source_path)?;
 	let src_len = src_bytes.len();
-	let hdr = read_demo_header(&src_bytes)?;
+	let mut hdr = read_demo_header(&src_bytes)?;
+	hdr.network_protocol = crate::upgrader::wire::read_demo_protocol_from_bytes(&src_bytes)?;
 	ensure!(
 		hdr.network_protocol >= MIN_PRE_AG2_PROTOCOL,
 		"unsupported source protocol {}",

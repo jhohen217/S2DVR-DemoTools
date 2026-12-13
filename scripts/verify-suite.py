@@ -84,7 +84,27 @@ def main():
                 info = read_json(upgrade, "map-version", path)
                 if any(info[key] != origin[key] for key in ("map", "lookup_patch", "workshop_id")):
                     raise RuntimeError(f"{path} lost the original map identity")
-            run(upgrade, "map-version", "converted.dem", "-o", "playback.dem")
+                if info["header_patch"] != origin["lookup_patch"] or info["server_protocol"] != 14155:
+                    raise RuntimeError(f"{path} did not select the historical map by default")
+            run(upgrade, "converted.dem", "--verify", "-o", "again.dem")
+            run(upgrade, "raw.dem", "--no-map-compat", "-o", "current.dem")
+            current = read_json(upgrade, "map-version", "current.dem")
+            if current["header_patch"] != current["server_protocol"] or current["lookup_patch"] != origin["lookup_patch"]:
+                raise RuntimeError("Current-map override changed recording metadata")
+            run(upgrade, "map-version", "current.dem", "-o", "playback.dem")
+            if len({digest(folder / name) for name in ("converted.dem", "again.dem", "playback.dem")}) != 1:
+                raise RuntimeError("Playback conversion was not idempotent")
+            # A real compatibility pair still needs a valid source marker in automatic mode.
+            converted = (folder / "converted.dem").read_bytes()
+            marker = b"S2MV\x01"
+            if marker not in converted[:1024]:
+                raise RuntimeError("Missing playback header marker")
+            damaged = folder / "damaged.dem"
+            damaged.write_bytes(converted.replace(marker, b"S2MV\x02", 1))
+            if subprocess.run([upgrade, "verify", damaged], cwd=folder, capture_output=True).returncode == 0:
+                raise RuntimeError("Unmarked protocol mismatch accepted")
+            run(upgrade, "verify", "converted.dem")
+            run(writer, "verify", "converted.dem")
             run(upgrade, "verify", "playback.dem", "--map-compat")
             copy = read_json(upgrade, "map-version", "playback.dem")
             if copy["header_patch"] != origin["header_patch"] or copy["server_protocol"] != info["server_protocol"]:

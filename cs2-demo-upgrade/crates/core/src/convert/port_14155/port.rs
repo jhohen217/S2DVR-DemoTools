@@ -112,6 +112,24 @@ fn build_anim_asset_data(
 	)
 }
 
+// The 14089 intermediate stage introduces phase2 models. On current clients those
+// assets live at their canonical paths again. Rewrite both the precache manifest
+// and entity handles at the final stage, after the animation conversion.
+fn playback_models(legacy: bool) -> Result<Remap14155> {
+	let mut remap = assets::remap_14155()?;
+	if !legacy {
+		for path in assets::manifest_14089()? {
+			if let Some(name) = path.strip_prefix("phase2/weapons/models/").and_then(|s| s.strip_suffix("_ag2.vmdl")) {
+				let canonical = format!("weapons/models/{name}.vmdl");
+				let old_id = resource::resource_id(&path);
+				remap.id_map.insert(old_id, resource::resource_id(&canonical));
+				remap.path_map.insert(old_id, canonical);
+			}
+		}
+	}
+	Ok(remap)
+}
+
 impl TargetBundle {
 	pub(crate) fn get() -> Result<&'static Self> {
 		static TARGET: OnceLock<Result<TargetBundle, String>> = OnceLock::new();
@@ -147,7 +165,7 @@ impl TargetBundle {
 				.with_context(|| format!("14155 target schema lacks baseline default class {class_name}"))?;
 			baseline_defaults.insert(class_id, fields);
 		}
-		let remap = assets::remap_14155()?;
+		let remap = playback_models(std::env::var_os("S2DVR_LEGACY_MODELS").as_deref() == Some("1".as_ref()))?;
 		Ok(Self {
 			build_num: target.build_num,
 			max_classes: target.max_classes,
@@ -916,4 +934,22 @@ pub(super) fn encode_packet_entities_msg(
 		pb::write_varint_field(&mut patched, field::PACKET_ENTITIES_UPDATED_ENTRIES, entry_count as u64);
 	}
 	Ok(patched)
+}
+
+#[test]
+fn modern_model_paths_and_ids_change_together() -> Result<()> {
+	let modern = playback_models(false)?;
+	let legacy = playback_models(true)?;
+	let mut changed = 0;
+	for (id, path) in &modern.path_map {
+		if !legacy.path_map.contains_key(id) {
+			assert!(path.starts_with("weapons/models/"));
+			assert_eq!(modern.id_map[id], resource::resource_id(path));
+			assert!(!legacy.id_map.contains_key(id));
+			assert!(!modern.id_map.contains_key(&modern.id_map[id]));
+			changed += 1;
+		}
+	}
+	assert_eq!(changed, 65);
+	Ok(())
 }

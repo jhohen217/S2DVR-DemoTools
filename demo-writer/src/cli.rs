@@ -676,12 +676,16 @@ pub fn verify_demo_file(path: &Path, roundtrip_limit: usize) -> Result<()> {
     }
     println!("\nstructurally valid");
     roundtrip_index(&demo, &index, roundtrip_limit, false)?;
-    let hdr_proto = crate::upgrader::wire::read_demo_protocol_from_bytes(&demo).ok();
+    let payload = crate::upgrader::wire::first_file_header_payload(&demo)?;
+    let hdr_proto = crate::upgrader::wire::pb_opt_varint(&payload, 2)?.map(|p| p as u32);
     let srv_proto = serverinfo::find(&demo, &index)?.and_then(|s| s.info.protocol);
     println!("protocol: header {hdr_proto:?}, ServerInfo {srv_proto:?}");
     match (hdr_proto, srv_proto) {
         (Some(h), Some(s)) if i64::from(h) != i64::from(s) => {
-            bail!("protocol mismatch: header reports {h}, ServerInfo reports {s}");
+            if !crate::maps::is_playback_header(&payload, u32::try_from(s)?)? {
+                bail!("protocol mismatch: header reports {h}, ServerInfo reports {s}");
+            }
+            println!("Historical map playback header verified.");
         }
         (None, _) | (_, None) => {
             eprintln!(

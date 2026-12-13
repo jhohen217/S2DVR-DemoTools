@@ -135,12 +135,20 @@ pub fn capture_maps(
     replay: &mut [crate::tick_by_tick::kill_collection_parser::KillCollectionData],
     collections: &mut [Vec<KillCollection>],
 ) -> HashMap<String, serde_json::Value> {
+    // Historical playback uses the file patch for map selection. Catalog and
+    // replay game_version must still describe the actual signon protocol.
+    let metadata = |bytes: &[u8]| -> anyhow::Result<serde_json::Value> {
+        let mut map = demo_writer::maps::metadata(bytes)?;
+        let protocol = demo_writer::upgrader::wire::read_demo_protocol_from_bytes(bytes)?;
+        map["server_protocol"] = protocol.into();
+        Ok(map)
+    };
     let mut maps = HashMap::new();
     for plan in plans {
         let path = &plan.materialized_path;
         let parsed = match interface::demo_cache::get_cached_demo(&path.to_string_lossy()) {
-            Some(bytes) => demo_writer::maps::metadata(&bytes),
-            None => demo_writer::map_demo(path).and_then(|bytes| demo_writer::maps::metadata(&bytes)),
+            Some(bytes) => metadata(&bytes),
+            None => demo_writer::map_demo(path).and_then(|bytes| metadata(&bytes)),
         };
         if let Ok(map) = parsed {
             maps.insert(path_key(&plan.original_path), map);
@@ -155,12 +163,20 @@ pub fn capture_maps(
             for collection in data.collections.iter_mut().filter(|c| c.map_name.is_empty()) {
                 collection.map_name.clone_from(&info.map_name);
             }
+            if let Some(protocol) = map["server_protocol"].as_u64() {
+                info.game_version = protocol.to_string();
+            }
             info.map_metadata = Some(map.clone());
         }
     }
-    for col in collections.iter_mut().flatten().filter(|c| c.map_name.is_empty()) {
+    for col in collections.iter_mut().flatten() {
         if let Some(map) = maps.get(&path_key(Path::new(&col.demo_path))) {
-            col.map_name = map["map"].as_str().unwrap_or_default().to_owned();
+            if col.map_name.is_empty() {
+                col.map_name = map["map"].as_str().unwrap_or_default().to_owned();
+            }
+            if let Some(protocol) = map["server_protocol"].as_u64() {
+                col.game_version = protocol as u32;
+            }
         }
     }
     maps
