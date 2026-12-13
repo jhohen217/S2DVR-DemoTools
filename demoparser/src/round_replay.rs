@@ -201,6 +201,7 @@ fn path_id(path: &std::path::Path) -> String {
 }
 #[derive(Default)]
 struct CatalogIndex {
+    original_paths: std::collections::HashSet<String>,
     clips: Vec<CatalogClip>,
     by_path: HashMap<String, Vec<usize>>,
     by_source: HashMap<(String, String), Vec<usize>>,
@@ -242,10 +243,16 @@ fn catalog_clips(root: &std::path::Path, parent: &std::path::Path) -> std::sync:
     cache.entry(root.join(&folder)).or_insert_with(|| {
         let mut clips = Vec::new();
         let mut identities = CatalogIdentities::default();
+        let mut original_paths = std::collections::HashSet::new();
         for kind in ["ACE", "QUAD", "TRIPLE", "MULTI", "DOUBLE", "SINGLE"] {
             let database = config::storage::database_path(root, kind, &folder);
             let Ok(flags) = duckdb::Config::default().access_mode(duckdb::AccessMode::ReadOnly) else { continue; };
             let Ok(conn) = duckdb::Connection::open_with_flags(&database, flags) else { continue; };
+            if let Ok(mut query) = conn.prepare("SELECT source_path FROM demo_sources") {
+                if let Ok(rows) = query.query_map([], |r| r.get::<_, String>(0)) {
+                    original_paths.extend(rows.flatten().map(|path| path_id(std::path::Path::new(&path))));
+                }
+            }
             if let Ok(mut query) = conn.prepare("SELECT demo_name, round, steam_id, collection_num, col_total, type FROM kill_collections") {
                 if let Ok(rows) = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?, r.get::<_, String>(2)?, r.get::<_, i32>(3)?, r.get::<_, i32>(4)?, r.get::<_, String>(5)?))) {
                     for (demo, round, killer, number, total, kind) in rows.flatten() {
@@ -259,13 +266,21 @@ fn catalog_clips(root: &std::path::Path, parent: &std::path::Path) -> std::sync:
             })) else { continue; };
             clips.extend(rows.flatten());
         }
-        let mut index = CatalogIndex { clips, identities: std::sync::Mutex::new(identities), ..Default::default() };
+        let mut index = CatalogIndex { clips, original_paths, identities: std::sync::Mutex::new(identities), ..Default::default() };
         for (i, clip) in index.clips.iter().enumerate() {
             index.by_path.entry(path_id(&clip.path)).or_default().push(i);
             index.by_source.entry((path_id(clip.path.parent().unwrap_or(root)), name(&clip.demo).to_lowercase())).or_default().push(i);
         }
         std::sync::Arc::new(index)
     }).clone()
+}
+
+/// An already single-round source can be its own DEM asset. Refresh its
+/// provenance on reimport, while never replacing a full source with a derived clip.
+pub fn is_source_input(root: &std::path::Path, path: &std::path::Path) -> bool {
+    let catalog = catalog_clips(root, path.parent().unwrap_or(root));
+    let key = path_id(path);
+    !catalog.by_path.contains_key(&key) || catalog.original_paths.contains(&key)
 }
 
 pub fn is_registered_clip(root: &std::path::Path, path: &std::path::Path) -> bool {

@@ -232,6 +232,7 @@ pub(crate) struct Port14155<'a> {
 	weapon_attach_paths: Vec<Option<Option<(Path, Path)>>>,
 	pub(super) last_sign_on_create: Option<(usize, usize)>,
 	server_start_tick_backfill: Option<i32>,
+	recording_map: crate::convert::common::RecordingMap,
 	verify: Verify,
 	pub(super) source_classes: EntityClasses,
 	pub(super) output_classes: EntityClasses,
@@ -284,6 +285,7 @@ impl<'a> Port14155<'a> {
 			weapon_attach_paths: vec![None; target.schema.classes.len()],
 			last_sign_on_create,
 			server_start_tick_backfill,
+			recording_map: crate::convert::common::RecordingMap::read(src)?,
 			verify,
 			source_classes: EntityClasses::default(),
 			output_classes: EntityClasses::default(),
@@ -366,7 +368,7 @@ impl<'a> Port14155<'a> {
 			self.server_start_tick_backfill,
 		)?;
 		self.headers_patched += 1;
-		Ok(patched)
+		self.recording_map.apply(patched)
 	}
 
 	fn patch_server_info(&mut self, payload: &[u8]) -> Result<Vec<u8>> {

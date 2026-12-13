@@ -37,6 +37,7 @@ pub fn convert_to_tick_by_tick_format(
         demo_path: final_demo_path,
         demo_name: demo_info.demo_name.clone(),
         map_name: demo_info.map_name.clone(),
+        map_metadata: None,
         game_version: demo_info.game_version.clone(),
         folder: final_folder,
         total_ticks: demo_info.playback_ticks as u32,

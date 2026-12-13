@@ -1285,7 +1285,6 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "crc32fast",
  "cs2-demo-upgrade-core",
  "demo-writer",
  "memmap2 0.9.5",
@@ -1398,6 +1397,7 @@ dependencies = [
  "ahash 0.8.12",
  "anyhow",
  "clap",
+ "crc32fast",
  "csgoproto",
  "memmap2 0.9.5",
  "mimalloc",

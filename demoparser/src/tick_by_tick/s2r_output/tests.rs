@@ -217,6 +217,7 @@ fn index_fixture_data(
             demo_path: String::new(),
             demo_name: String::new(),
             map_name: String::new(),
+            map_metadata: None,
             game_version: String::new(),
             folder: String::new(),
             total_ticks: 0,

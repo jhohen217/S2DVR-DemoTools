@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 /// v4 — `demo_sources`: original source provenance, independent of JSON sidecars
 /// v5 — transport-independent canonical `demo_name` across all catalogue tables
 /// v6 — self-describing DEM clip timeline and source provenance on `tick_assets`
-pub const SCHEMA_VERSION: i64 = 6;
+/// v7 — original map, patch, build and Workshop selection for each source
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Configure DuckDB for optimal write performance
 pub fn configure_performance(conn: &Connection) -> DuckResult<()> {
@@ -187,6 +188,12 @@ pub fn initialize_tables(conn: &Connection) -> DuckResult<()> {
 
     if applied < 6 {
         migrate_dem_timeline_columns(conn)?;
+    }
+    if applied < 7 {
+        if !existing_columns(conn, "demo_sources")?.contains("map_metadata") {
+            conn.execute("ALTER TABLE demo_sources ADD COLUMN map_metadata TEXT", [])?;
+        }
+        record_schema_version(conn, 7, "source map provenance")?;
     }
 
     Ok(())
@@ -367,6 +374,7 @@ pub fn create_demo_sources_table(conn: &Connection) -> DuckResult<()> {
             source_path TEXT NOT NULL,
             size_bytes BIGINT NOT NULL,
             modified_ns BIGINT NOT NULL,
+            map_metadata TEXT,
             written_at TIMESTAMP
         )",
         [],
@@ -566,6 +574,18 @@ mod tests {
     }
 
     #[test]
+    fn v6_catalog_keeps_existing_sources_without_inventing_versions() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize_tables(&conn).unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 7", []).unwrap();
+        conn.execute("ALTER TABLE demo_sources DROP COLUMN map_metadata", []).unwrap();
+        conn.execute("INSERT INTO demo_sources (demo_name, source_path, size_bytes, modified_ns) VALUES ('old','old.dem',1,2)", []).unwrap();
+        initialize_tables(&conn).unwrap();
+        let old: (String,Option<String>) = conn.query_row("SELECT demo_name,map_metadata FROM demo_sources",[],|r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(old, ("old".into(),None));
+    }
+
+    #[test]
     fn initialising_a_new_database_records_the_schema_version() {
         let conn = fresh();
         initialize_tables(&conn).unwrap();
@@ -628,7 +648,7 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute("DELETE FROM schema_migrations WHERE version = 6", [])
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 6", [])
             .unwrap();
         for column in [
             "checkpoint_tick",
@@ -657,7 +677,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM tick_assets", [], |row| row.get(0))
             .unwrap();
         assert_eq!(surviving, 1);
-        assert_eq!(current_schema_version(&conn).unwrap(), 6);
+        assert_eq!(current_schema_version(&conn).unwrap(), SCHEMA_VERSION);
     }
 
     /// A database already at v1 must gain the later migrations without re-running v1.

@@ -28,6 +28,8 @@ def main():
                         help="Test a known idle window on the upgraded round")
     parser.add_argument("--weapon-switch", nargs=4, metavar=("PAWN", "TICK", "WEAPON", "UNTIL"), type=int,
                         help="Test a known inventory change and return on the upgraded round")
+    parser.add_argument("--check-map", action="store_true",
+                        help="Check source map provenance using a stock legacy recording with a Workshop mapping")
     args = parser.parse_args()
     tools = args.tools.resolve()
     source = args.match.resolve()
@@ -74,6 +76,19 @@ def main():
         run(upgrade, "raw.dem", "--verify", "-o", "converted.dem")
         run(parser_exe, "upgrade", "raw.dem", "--out", "receipt")
         run(upgrade, "verify", "combined.dem", "--roundtrip-limit", "2000")
+        if args.check_map:
+            origin = read_json(upgrade, "map-version", "raw.dem")
+            if origin["custom_map"] or not origin["workshop_id"]:
+                raise RuntimeError("Choose a stock map with a historical Workshop version")
+            for path in ("converted.dem", "combined.dem", "writer.dem", "receipt/candidate.dem"):
+                info = read_json(upgrade, "map-version", path)
+                if any(info[key] != origin[key] for key in ("map", "lookup_patch", "workshop_id")):
+                    raise RuntimeError(f"{path} lost the original map identity")
+            run(upgrade, "map-version", "converted.dem", "-o", "playback.dem")
+            run(upgrade, "verify", "playback.dem", "--map-compat")
+            copy = read_json(upgrade, "map-version", "playback.dem")
+            if copy["header_patch"] != origin["header_patch"] or copy["server_protocol"] != info["server_protocol"]:
+                raise RuntimeError("Playback copy did not retain the expected patch pair")
         if args.weapon_inspect:
             pawn, tick = map(str, args.weapon_inspect)
             request = ["weapon-inspect", "combined.dem", "--entity", pawn]

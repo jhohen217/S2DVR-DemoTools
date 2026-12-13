@@ -45,6 +45,51 @@ pub(crate) fn find_server_start_tick(demo: &Demo<'_>) -> Result<Option<i32>> {
 	Ok(None)
 }
 
+/// Capture provenance from the original input before any intermediate port rewrites its version.
+pub(crate) struct RecordingMap {
+	version: Vec<u8>,
+	recovered: Option<String>,
+}
+
+impl RecordingMap {
+	pub(crate) fn read(demo: &Demo<'_>) -> Result<Self> {
+		let data = demo.first(cmd::FILE_HEADER).context("missing DEM_FileHeader")?.data()?;
+		let patch = pb::get_varint(&data, field::FILE_HEADER_PATCH_VERSION)?.context("missing original patch")?;
+		let build = pb::get_varint(&data, field::FILE_HEADER_BUILD_NUM)?.unwrap_or_default();
+		let mut version = b"S2MV\x01".to_vec();
+		version.extend_from_slice(&u32::try_from(patch)?.to_le_bytes());
+		version.extend_from_slice(&u32::try_from(build)?.to_le_bytes());
+		let mut recovered = None;
+		if pb::get_bytes(&data, field::FILE_HEADER_MAP_NAME)?.is_none_or(|n| n.is_empty()) {
+			for frame in demo.frames.iter().filter(|f| f.cmd == cmd::SIGNON_PACKET) {
+				let stream = packet::messages(frame)?;
+				for message in stream.messages.iter().filter(|m| m.msg_type == msg::SVC_SERVER_INFO) {
+					if let Some(name) = pb::get_str(&message.payload, 15)?.filter(|s| !s.is_empty()) {
+						ensure!(recovered.as_deref().is_none_or(|old| old == name), "conflicting ServerInfo map names");
+						recovered = Some(name.to_owned());
+					}
+				}
+			}
+		}
+		Ok(Self { version, recovered })
+	}
+
+	pub(crate) fn apply(&self, mut header: Vec<u8>) -> Result<Vec<u8>> {
+		if let Some(name) = &self.recovered {
+			let (updated, count) = pb::set_bytes(&header, field::FILE_HEADER_MAP_NAME, name.as_bytes())?;
+			header = updated;
+			if count == 0 {
+				pb::write_bytes_field(&mut header, field::FILE_HEADER_MAP_NAME, name.as_bytes());
+			}
+		}
+		// Leave any existing extension untouched. The writer rebuilds file offsets after this.
+		if pb::get_bytes(&header, 51001)?.is_none() {
+			pb::write_bytes_field(&mut header, 51001, &self.version);
+		}
+		Ok(header)
+	}
+}
+
 pub(crate) fn patch_file_header(
 	data: &[u8],
 	target_patch: u32,

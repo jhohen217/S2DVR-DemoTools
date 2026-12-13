@@ -5,6 +5,7 @@ mod boundary;
 mod cli;
 mod frame;
 mod index;
+pub mod maps;
 mod plan;
 pub mod poserecipe;
 mod props;

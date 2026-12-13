@@ -939,8 +939,11 @@ where
                         )?;
                         // Provenance follows the complete catalog, not the narrower trim scope.
                         // Build it before removing rounds that should not emit physical clips.
-                        let source_only_plans: Vec<_> = trim_plans.iter().filter(|p| !crate::round_replay::is_registered_clip(&config_clone.paths.parser_output, &p.original_path)).cloned().collect();
-                        let grouped_demo_sources = crate::trim_pipeline::grouped_demo_sources(&source_only_plans)?;
+                        let source_only_plans: Vec<_> = trim_plans.iter().filter(|p| crate::round_replay::is_source_input(&config_clone.paths.parser_output, &p.original_path)).cloned().collect();
+                        let maps = crate::trim_pipeline::capture_maps(
+                            &trim_plans, &mut batch_tbt_data_list, &mut batch_collections,
+                        );
+                        let grouped_demo_sources = crate::trim_pipeline::grouped_demo_sources(&source_only_plans, &maps)?;
                         let existing_clip_assets = crate::round_replay::existing_assets(&config_clone.paths.parser_output, &mut batch_collections, &mut batch_tbt_data_list, config_clone.parser.skip_buy_time)?;
                         let existing_clip_paths: std::collections::HashSet<PathBuf> = existing_clip_assets
                             .values()

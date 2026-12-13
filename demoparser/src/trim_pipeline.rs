@@ -129,8 +129,46 @@ pub fn retain_trim_enabled_rounds(
     plans.retain(|plan| !plan.rounds.is_empty());
 }
 
+// Resolve once per demo, before a round-local replay can replace the source path.
+pub fn capture_maps(
+    plans: &[SourceTrimPlan],
+    replay: &mut [crate::tick_by_tick::kill_collection_parser::KillCollectionData],
+    collections: &mut [Vec<KillCollection>],
+) -> HashMap<String, serde_json::Value> {
+    let mut maps = HashMap::new();
+    for plan in plans {
+        let path = &plan.materialized_path;
+        let parsed = match interface::demo_cache::get_cached_demo(&path.to_string_lossy()) {
+            Some(bytes) => demo_writer::maps::metadata(&bytes),
+            None => demo_writer::map_demo(path).and_then(|bytes| demo_writer::maps::metadata(&bytes)),
+        };
+        if let Ok(map) = parsed {
+            maps.insert(path_key(&plan.original_path), map);
+        }
+    }
+    for data in replay {
+        let info = &mut data.demo_info;
+        if let Some(map) = maps.get(&path_key(Path::new(&info.demo_path))) {
+            if info.map_name.is_empty() {
+                info.map_name = map["map"].as_str().unwrap_or_default().to_owned();
+            }
+            for collection in data.collections.iter_mut().filter(|c| c.map_name.is_empty()) {
+                collection.map_name.clone_from(&info.map_name);
+            }
+            info.map_metadata = Some(map.clone());
+        }
+    }
+    for col in collections.iter_mut().flatten().filter(|c| c.map_name.is_empty()) {
+        if let Some(map) = maps.get(&path_key(Path::new(&col.demo_path))) {
+            col.map_name = map["map"].as_str().unwrap_or_default().to_owned();
+        }
+    }
+    maps
+}
+
 pub fn grouped_demo_sources(
     plans: &[SourceTrimPlan],
+    maps: &HashMap<String, serde_json::Value>,
 ) -> Result<HashMap<(String, String), Vec<DemoSource>>> {
     let mut grouped = HashMap::<(String, String), HashMap<String, DemoSource>>::new();
     for plan in plans {
@@ -158,6 +196,7 @@ pub fn grouped_demo_sources(
             })?
             .as_nanos()
             .min(i64::MAX as u128) as i64;
+        let map_metadata = maps.get(&path_key(&plan.original_path)).map(ToString::to_string);
         for target in plan.rounds.values().flatten() {
             grouped
                 .entry((target.collection_type.clone(), target.folder.clone()))
@@ -168,6 +207,7 @@ pub fn grouped_demo_sources(
                     source_path: plan.original_path.to_string_lossy().to_string(),
                     size_bytes,
                     modified_ns,
+                    map_metadata: map_metadata.clone(),
                 });
         }
     }
@@ -820,7 +860,7 @@ mod tests {
     #[test]
     fn unreadable_source_metadata_is_an_error() {
         let missing = PathBuf::from("definitely-missing-source.dem");
-        assert!(grouped_demo_sources(&[plan(missing)]).is_err());
+        assert!(grouped_demo_sources(&[plan(missing)], &HashMap::new()).is_err());
     }
 
     #[test]

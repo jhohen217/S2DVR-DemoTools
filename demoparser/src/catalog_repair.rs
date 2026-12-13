@@ -202,6 +202,9 @@ fn source_metadata(demo_name: &str, path: &Path) -> Result<DemoSource> {
         .try_into()
         .map_err(|_| anyhow!("source timestamp exceeds i64"))?;
     Ok(DemoSource {
+        map_metadata: demo_writer::map_demo(&canonical)
+            .and_then(|data| demo_writer::maps::metadata(&data))
+            .ok().map(|map| map.to_string()),
         demo_name: demo_name.to_string(),
         source_path: canonical.to_string_lossy().to_string(),
         size_bytes: metadata

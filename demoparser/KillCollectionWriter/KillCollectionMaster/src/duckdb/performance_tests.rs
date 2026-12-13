@@ -13,6 +13,7 @@ fn persistent_batches_preserve_catalog_data_and_keep_storage_compact() {
     let sources: Vec<_> = rows
         .iter()
         .map(|row| DemoSource {
+            map_metadata: None,
             demo_name: row.demo_name.clone(),
             source_path: row.demo_path.clone(),
             size_bytes: 1000,
@@ -172,6 +173,7 @@ fn native_catalog_growth_fixture() {
         row.demo_path = format!("D:/synthetic-not-read/{}.dem", row.demo_name);
     }
     let sources: Vec<_> = rows.iter().map(|row| DemoSource {
+        map_metadata: None,
         demo_name: row.demo_name.clone(), source_path: row.demo_path.clone(),
         size_bytes: 9000000, modified_ns: 42,
     }).collect();
@@ -409,6 +411,7 @@ fn native_catalog_pipeline_benchmark() {
     let sources = rows
         .iter()
         .map(|row| DemoSource {
+            map_metadata: None,
             demo_name: row.demo_name.clone(),
             source_path: row.demo_path.clone(),
             size_bytes: 9000000,

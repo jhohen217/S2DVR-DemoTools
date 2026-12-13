@@ -774,6 +774,7 @@ mod tests {
             ..Default::default()
         };
         let source = interface::models::demo_source::DemoSource {
+            map_metadata: None,
             demo_name: "demo1".into(),
             source_path: "demo1.dem".into(),
             size_bytes: 100,

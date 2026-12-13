@@ -1,10 +1,9 @@
 //! Keep the server protocol modern while selecting the original map in CS2.
-use crate::io_ops::{ensure_distinct_output, map_file};
+use crate::io_ops::{ensure_distinct_output};
 use anyhow::{Context, Result, ensure};
 use cs2_demo_upgrade_core::demo::{Demo, cmd};
 use demo_writer::upgrader::wire::*;
-use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
@@ -24,65 +23,12 @@ pub(crate) struct Args {
 	output: Option<PathBuf>,
 }
 
-type Table = BTreeMap<String, BTreeMap<String, u64>>;
-fn table(dir: Option<&Path>) -> Result<Table> {
-	let Some(dir) = dir else {
-		return Ok(serde_json::from_str(include_str!("map_versions.json"))?);
-	};
-	let root = if dir.join("csgo").is_dir() {
-		dir.join("csgo")
-	} else {
-		dir.to_owned()
-	};
-	let index = root.join("pak01_dir.vpk");
-	let (entries, start) = read_vpk_directory_filtered(&index, &["txt"])?;
-	let entry = entries
-		.get("maps/workshop_compatibility_versions.txt")
-		.context("no map compatibility table in VPK")?;
-	let mut bytes = entry.preload.clone();
-	let len = entry.length as usize;
-	ensure!(len <= 1024 * 1024, "oversized map table");
-	if len > 0 {
-		let (path, base) = if entry.archive == 0x7fff {
-			(index, start as u64)
-		} else {
-			(root.join(format!("pak01_{:03}.vpk", entry.archive)), 0)
-		};
-		let mut file = std::fs::File::open(path)?;
-		file.seek(SeekFrom::Start(base + u64::from(entry.offset)))?;
-		let pos = bytes.len();
-		bytes.resize(pos + len, 0);
-		file.read_exact(&mut bytes[pos..])?;
-	}
-	ensure!(crc32fast::hash(&bytes) == entry.crc, "map table CRC mismatch");
-	Ok(serde_json::from_slice(&bytes)?)
-}
-
-fn select(table: &Table, map: &str, patch: u32) -> Result<Option<(u32, u64)>> {
-	let mut result = None;
-	for (version, &id) in table.get(map).into_iter().flatten() {
-		let digits = version
-			.split('.')
-			.map(str::parse::<u32>)
-			.collect::<Result<Vec<_>, _>>()?;
-		let [1, minor, sub, rev] = digits[..] else {
-			anyhow::bail!("invalid map version {version}")
-		};
-		ensure!(
-			minor < 100 && sub < 10 && rev < 10 && id != 0,
-			"invalid map entry {version}"
-		);
-		let ceiling = 10000 + minor * 100 + sub * 10 + rev;
-		if patch <= ceiling && result.is_none_or(|(p, _)| ceiling < p) {
-			result = Some((ceiling, id));
-		}
-	}
-	Ok(result)
-}
+use demo_writer::maps::{automatic, lookup, original_version};
 
 struct Header {
 	map: String,
 	patch: u32,
+	build: Option<u32>,
 	server: u32,
 	addon: bool,
 	offset: usize,
@@ -108,7 +54,7 @@ pub(crate) fn server(demo: &Demo<'_>) -> Result<Option<u32>> {
 }
 
 fn read(path: &Path) -> Result<Header> {
-	let data = map_file(path)?;
+	let data = demo_writer::map_demo(path)?;
 	let demo = Demo::parse(&data)?;
 	let frame = demo.first(cmd::FILE_HEADER).context("missing demo header")?;
 	ensure!(!frame.compressed, "compressed header cannot be edited in place");
@@ -117,6 +63,7 @@ fn read(path: &Path) -> Result<Header> {
 	Ok(Header {
 		map: h.map_name,
 		patch: h.network_protocol,
+		build: h.build_number,
 		server: server(&demo)?.context("missing signon ServerInfo")?,
 		addon: pb_opt_bytes(payload, 10)?.is_some_and(|v| !v.is_empty()),
 		offset: frame.offset + frame.bytes.len() - payload.len(),
@@ -131,18 +78,18 @@ pub(crate) fn playback_pair(path: &Path, dir: Option<&Path>) -> Result<(i32, i32
 			&& (13948..h.server).contains(&h.patch),
 		"expected a map playback copy"
 	);
-	let (_, id) = select(&table(dir)?, &h.map, h.patch)?.context("unrecognized map compatibility range")?;
+	let (_, id) = lookup(dir, &h.map, h.patch)?.context("unrecognized map compatibility range")?;
 	println!("Checking {} Workshop {id} with server protocol {}", h.map, h.server);
 	Ok((h.patch as i32, h.server as i32))
 }
 
-fn original(source: &Path, target: &Header) -> Result<u32> {
+fn original(source: &Path, target: &Header) -> Result<(u32, Option<u32>)> {
 	let src = read(source)?;
 	ensure!(
 		src.map == target.map && !src.addon && src.server == src.patch,
 		"source map, addon or protocol mismatch"
 	);
-	Ok(src.patch)
+	Ok((src.patch, src.build))
 }
 
 fn patch(path: &Path, h: &Header, source: u32) -> Result<()> {
@@ -171,7 +118,7 @@ pub(crate) fn apply(input: &Path, staged: &Path) -> Result<Option<String>> {
 	if src.addon || src.map.contains('/') {
 		return Ok(None);
 	}
-	let Some((_, id)) = select(&table(None)?, &src.map, src.patch)? else {
+	let Some((_, id)) = lookup(None, &src.map, src.patch)? else {
 		return Ok(None);
 	};
 	let dest = read(staged)?;
@@ -188,23 +135,29 @@ pub(crate) fn apply(input: &Path, staged: &Path) -> Result<Option<String>> {
 
 pub(crate) fn run(args: &Args) -> Result<()> {
 	let h = read(&args.demo)?;
-	let source = match args.source.as_deref() {
-		Some(src) => original(src, &h)?,
-		None => args.source_patch.unwrap_or(h.patch),
+	let (source, build) = if let Some(src) = args.source.as_deref() {
+		original(src, &h)?
+	} else if let Some(patch) = args.source_patch {
+		(patch, None)
+	} else if let Some((patch, build)) = original_version(&h.payload) {
+		(patch, Some(build))
+	} else {
+		(h.patch, if h.patch == h.server { h.build } else { None })
 	};
 	ensure!((10000..20000).contains(&source), "invalid source patch");
 	let choice = if h.addon || h.map.contains('/') {
 		None
 	} else {
-		select(&table(args.game_dir.as_deref())?, &h.map, source)?
+		lookup(args.game_dir.as_deref(), &h.map, source)?
 	};
 	println!(
 		"{}",
 		serde_json::json!({
 			"map": h.map, "header_patch": h.patch, "server_protocol": h.server,
+			"source_build": build,
 			"lookup_patch": source, "custom_map": h.addon || h.map.contains('/'),
 			"compatible_through": choice.map(|c| c.0), "workshop_id": choice.map(|c| c.1),
-			"table": if args.game_dir.is_some() { "installed" } else { "bundled-14201" }
+			"table": if args.game_dir.is_some() { "installed" } else { automatic().source }
 		})
 	);
 	if let Some(out) = &args.output {
@@ -220,7 +173,8 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 			.unwrap_or(Path::new("."));
 		std::fs::create_dir_all(parent)?;
 		let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-		std::io::copy(&mut std::fs::File::open(&args.demo)?, &mut tmp)?;
+		ensure!(!crate::io_ops::is_archive(out), "playback copies must be uncompressed");
+		tmp.write_all(&demo_writer::map_demo(&args.demo)?)?;
 		tmp.flush()?;
 		patch(tmp.path(), &h, source)?;
 		tmp.persist_noclobber(out)?;
@@ -230,7 +184,8 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 
 #[test]
 fn train_boundaries_and_newer_maps() {
-	let t = table(None).unwrap();
+	use demo_writer::maps::{select, Table};
+	let t: Table = serde_json::from_str(include_str!("map_versions.json")).unwrap();
 	assert_eq!(select(&t, "de_train", 14072).unwrap(), Some((14072, 3452533692)));
 	for p in [14073, 14082, 14086] {
 		assert_eq!(select(&t, "de_train", p).unwrap(), Some((14086, 3523194515)));

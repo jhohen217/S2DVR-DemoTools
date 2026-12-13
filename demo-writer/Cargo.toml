@@ -16,6 +16,7 @@ name = "s2dvr-writer"
 path = "src/main.rs"
 
 [dependencies]
+crc32fast = "1"
 parser = { path = "../src/parser" }
 csgoproto = { path = "../src/csgoproto" }
 prost = "0.13.3"

@@ -13,4 +13,6 @@ pub struct DemoSource {
     pub source_path: String,
     pub size_bytes: i64,
     pub modified_ns: i64,
+    #[serde(default)]
+    pub map_metadata: Option<String>,
 }

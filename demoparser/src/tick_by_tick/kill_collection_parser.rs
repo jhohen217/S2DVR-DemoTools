@@ -21,6 +21,7 @@ pub struct DemoInfo {
     pub demo_name: String,
     pub map_name: String,
     pub game_version: String,
+    pub map_metadata: Option<serde_json::Value>,
     pub folder: String,
     pub total_ticks: u32,
     pub game_start_offset: f64,
@@ -188,6 +189,7 @@ pub fn parse_kill_collection_csv(file_path: &Path) -> Result<KillCollectionData>
     }
 
     let demo_info = DemoInfo {
+        map_metadata: None,
         demo_path: demo_info_values
             .get("DemoPath")
             .cloned()

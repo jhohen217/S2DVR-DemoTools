@@ -3051,6 +3051,9 @@ fn write_replay_s2r_inner(
             "skip_buy_time", "replay_scope", "source_cache_key"];
         metadata.as_object_mut().unwrap().retain(|key, _| keep.contains(&key.as_str()));
     }
+    if let Some(map) = &collection_data.demo_info.map_metadata {
+        metadata["map_metadata"] = map.clone();
+    }
     let meta_json = serde_json::to_string(&metadata)?;
     let meta_bytes = meta_json.as_bytes();
     let meta_len = meta_bytes.len() as u32;

@@ -24,6 +24,21 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 
 The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. Round discovery and parser checks skip the compressed contents of animation headers and animation data. They cannot detect corruption confined to those payloads. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
+## Historical CS2 maps
+
+The upgrader and parser look for Valve's compatibility table in the installed CS2 game directory, including Steam library folders. Set `S2DVR_CS2_GAME_DIR` to the directory containing `gameinfo.gi` to prefer another installation. If no table is readable they use the bundled 1.42.0.1 table.
+
+```powershell
+.\s2dvr-upgrade.exe map-version .\match.dem
+.\s2dvr-upgrade.exe .\match.dem -o .\converted.dem --verify
+.\s2dvr-upgrade.exe map-version .\converted.dem -o .\playback.dem
+.\s2dvr-upgrade.exe verify .\playback.dem --map-compat
+```
+
+New conversions retain the recording patch and build in protobuf header field 51001 (S2MV version 1). A missing map name can be recovered from consistent signon ServerInfo messages. Only a separate playback copy or explicit `--map-compat` requests the old map via the original header patch. For earlier conversions, supply `--source original.dem` or `--source-patch 14082` to `map-version` when known. Custom maps are excluded. CS2 playback depends on Steam and map availability.
+
+DuckDB schema 7 adds nullable `demo_sources.map_metadata` JSON. S2R stores a `map_metadata` object. Both record the map, source patch and build, custom-map flag, compatibility ceiling, Workshop ID and the Workshop map CRC32 when present locally. Existing catalogs migrate without guessing missing values. Reimport from the original demo to populate missing provenance.
+
 ## Compressed recordings
 
 Standard conversion, verification and trimming accept .dem.gz and .dem.zst files directly. For example, running `s2dvr-upgrade.exe match.dem.gz --verify` writes `match_upgraded.dem` without extracting a sibling `match.dem`. Conversion always writes an uncompressed recording. A folder containing multiple inputs with the same output name needs separate conversion runs or distinct output paths.
@@ -106,6 +121,8 @@ For a local integration check, pass an uncompressed legacy recording and a valid
 ```powershell
 python scripts/verify-suite.py match.dem --round 12 --baseline C:\previous\s2dvr-upgrade.exe
 ```
+
+For a stock map with a known historical Workshop version, add `--check-map` to verify that all conversion paths retain the recording identity. The byte-for-byte `--baseline` check expects the same metadata format.
 
 To check animation editing, add `--weapon-inspect PAWN TICK` or `--weapon-switch PAWN TICK WEAPON UNTIL` with values from the upgraded round. The suite compares the writer and parser reports and output bytes. Add `--baseline-writer C:\previous\s2dvr-writer.exe` to check the edits against an earlier release that supports the selected commands.
 

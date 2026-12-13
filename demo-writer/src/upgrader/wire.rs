@@ -562,7 +562,7 @@ pub struct DemoHeaderInfo {
     pub tag15_origin: Option<i32>,
 }
 
-fn first_file_header_payload(demo: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+pub(crate) fn first_file_header_payload(demo: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
     ensure!(demo.len() >= 16 && &demo[..8] == MAGIC, "not a PBDEMS2 demo");
     let mut pos = 16usize;
     while pos < demo.len() {
@@ -662,7 +662,15 @@ pub fn read_demo_header(demo: &[u8]) -> Result<DemoHeaderInfo> {
             _ => {}
         }
     }
-    let map = map_name.context("DEM_FileHeader missing map_name")?;
+    let map = match map_name.filter(|name| !name.is_empty()) {
+        Some(name) => name,
+        None => {
+            let index = crate::index::DemoIndex::build(demo)?;
+            crate::serverinfo::find(demo, &index)?
+                .and_then(|s| s.info.map_name)
+                .context("missing map_name in DEM_FileHeader and ServerInfo")?
+        }
+    };
     ensure!(
         !map.is_empty() && !map.starts_with('/') && !map.contains('\\') && !map.contains(".."),
         "invalid demo header map_name: {map}"
@@ -875,15 +883,21 @@ pub fn read_vpk_directory_filtered(
     vpk_path: &Path,
     keep_exts: &[&str],
 ) -> Result<(BTreeMap<String, VpkEntry>, usize)> {
-    let data = std::fs::read(vpk_path)
+    use std::io::Read;
+    // Workshop wrappers often contain a 400 MiB inline VPK. Only read the directory.
+    let mut file = std::fs::File::open(vpk_path)
         .with_context(|| format!("read VPK directory {}", vpk_path.display()))?;
-    ensure!(data.len() >= 28, "VPK header missing");
+    let mut data = vec![0; 28];
+    file.read_exact(&mut data).context("VPK header missing")?;
     let magic = u32::from_le_bytes(data[0..4].try_into().unwrap());
     let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
     let tree_size = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
     ensure!(magic == 0x55AA_1234 && version == 2, "VPK v2 required");
     let limit = 28 + tree_size;
-    ensure!(limit <= data.len(), "VPK tree extent exceeds file");
+    ensure!(limit as u64 <= file.metadata()?.len(), "VPK tree extent exceeds file");
+    ensure!(tree_size <= 256 * 1024 * 1024, "excessive VPK directory");
+    data.resize(limit, 0);
+    file.read_exact(&mut data[28..])?;
 
     let mut at = 28usize;
     let mut entries = BTreeMap::new();

@@ -23,18 +23,20 @@ pub fn upsert_demo_sources(conn: &Connection, sources: &[DemoSource]) -> DuckRes
         1
     };
     for (sources, names) in sources.chunks(batch).zip(names.chunks(batch)) {
-        let values = vec!["(?, ?, ?, ?, CURRENT_TIMESTAMP)"; sources.len()].join(",");
+        let values = vec!["(?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"; sources.len()].join(",");
         let mut stmt = conn.prepare_cached(&format!(
-            "INSERT INTO demo_sources (demo_name, source_path, size_bytes, modified_ns, written_at)
+            "INSERT INTO demo_sources (demo_name, source_path, size_bytes, modified_ns, map_metadata, written_at)
              VALUES {values}
              ON CONFLICT (demo_name) DO UPDATE SET
                 source_path = excluded.source_path,
                 size_bytes = excluded.size_bytes,
                 modified_ns = excluded.modified_ns,
+                map_metadata = excluded.map_metadata,
                 written_at = excluded.written_at
              WHERE demo_sources.source_path IS DISTINCT FROM excluded.source_path
                 OR demo_sources.size_bytes IS DISTINCT FROM excluded.size_bytes
-                OR demo_sources.modified_ns IS DISTINCT FROM excluded.modified_ns"
+                OR demo_sources.modified_ns IS DISTINCT FROM excluded.modified_ns
+                OR demo_sources.map_metadata IS DISTINCT FROM excluded.map_metadata"
         ))?;
         let params = sources.iter().zip(names).flat_map(|(source, name)| {
             [
@@ -42,6 +44,7 @@ pub fn upsert_demo_sources(conn: &Connection, sources: &[DemoSource]) -> DuckRes
                 &source.source_path,
                 &source.size_bytes,
                 &source.modified_ns,
+                &source.map_metadata,
             ]
         });
         stmt.execute(duckdb::params_from_iter(params))?;
@@ -59,6 +62,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         initialize_tables(&conn).unwrap();
         let mut source = DemoSource {
+            map_metadata: None,
             demo_name: "match.dem.gz".into(),
             source_path: "D:/one.dem".into(),
             size_bytes: 10,
@@ -89,6 +93,7 @@ mod tests {
         initialize_tables(&conn).unwrap();
         let mut rows: Vec<_> = (0..257)
             .map(|n| DemoSource {
+                map_metadata: None,
                 demo_name: format!("match{n}.dem"),
                 source_path: format!("a/{n}"),
                 size_bytes: n,

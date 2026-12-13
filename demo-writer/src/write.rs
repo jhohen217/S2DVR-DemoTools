@@ -8,7 +8,7 @@ use crate::plan::{
     AnimationPolicy, BootstrapPolicy, MetadataPolicy, Policies, SpawnGroupsPolicy, TrimPlan,
 };
 use anyhow::{bail, Context, Result};
-use csgoproto::{CDemoFileHeader, CDemoFileInfo, CDemoFullPacket};
+use csgoproto::{CDemoFileInfo, CDemoFullPacket};
 use prost::Message;
 use std::fs::{self, File};
 use std::io::{BufWriter, Cursor, Seek, SeekFrom, Write};
@@ -334,19 +334,30 @@ fn maybe_rewrite_file_header(
     if shift == 0 || frame.cmd != CMD_FILE_HEADER || frame.compressed {
         return Ok(None);
     }
-    match CDemoFileHeader::decode(frame.payload(demo)) {
-        Ok(mut header) => {
-            if let Some(start) = header.server_start_tick {
-                header.server_start_tick = Some(start + shift);
-                let mut buf = Vec::with_capacity(header.encoded_len());
-                header.encode(&mut buf)?;
-                Ok(Some(buf))
-            } else {
-                Ok(None)
-            }
-        }
-        Err(_) => Ok(None),
+    shift_header_tick(frame.payload(demo), shift)
+}
+
+fn shift_header_tick(payload: &[u8], shift: i32) -> Result<Option<Vec<u8>>> {
+    use crate::upgrader::wire::{pb_edit_varint, pb_opt_varint};
+    // Re-encoding a typed FileHeader drops unknown fields, including the recording map.
+    // Replace only server_start_tick, preserving every other field byte-for-byte.
+    if pb_opt_varint(payload, 15)?.is_none() {
+        return Ok(None);
     }
+    pb_edit_varint(payload, 15, |old| {
+        let tick = (old as i32).checked_add(shift).context("server_start_tick overflow")?;
+        Ok(tick as u64)
+    }).map(Some)
+}
+
+#[test]
+fn shifting_a_clip_preserves_the_recording_map_and_unknown_fields() {
+    use crate::upgrader::wire::{pb_pack_bytes, pb_pack_varint};
+    let extra = pb_pack_bytes(51001, b"S2MV-original");
+    let original = [pb_pack_varint(15, 110), extra.clone()].concat();
+    let shifted = shift_header_tick(&original, 42).unwrap().unwrap();
+    assert_eq!(shifted, [pb_pack_varint(15, 152), extra.clone()].concat());
+    assert!(shift_header_tick(&extra, 42).unwrap().is_none());
 }
 
 pub(crate) fn estimate_prepared_size(
