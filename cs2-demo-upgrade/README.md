@@ -1,5 +1,3 @@
-# S2DVR Upgrade · What changed
-
 **[Download DemoTools](https://github.com/jhohen217/S2DVR-DemoTools/releases/latest)** · [Command guide](USAGE.md) · [Benchmark details](PERFORMANCE.md#verified-conversion-speed-vs-upstream-v102)
 
 ## Updates in DemoTools through v1.10.0
