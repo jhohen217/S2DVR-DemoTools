@@ -1,10 +1,10 @@
 # VersionUpgrade 2.0 performance and replay checks
 
-## Verified conversion against ChetdeJong v1.0.2
+## Verified conversion speed vs. upstream v1.0.2
 
-Compared the Windows binaries from [ChetdeJong v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/releases/tag/v1.0.2) and [DemoTools v1.10.0](https://github.com/jhohen217/S2DVR-DemoTools/releases/tag/v1.10.0). The latter ships `s2dvr-upgrade` 2.0.0. Both targeted 1.41.5.5 on the same Core i9-9900K with `--threads 16 --verify --json`.
+We compared the Windows binaries from [upstream v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/releases/tag/v1.0.2) and [DemoTools v1.10.0](https://github.com/jhohen217/S2DVR-DemoTools/releases/tag/v1.10.0). The latter ships `s2dvr-upgrade` 2.0.0. Both targeted 1.41.5.5 on the same Core i9-9900K with `--threads 16 --verify --json`.
 
-| Input | ChetdeJong | S2DVR | Speedup |
+| Input | Upstream | S2DVR | Speedup |
 | --- | ---: | ---: | ---: |
 | Train match, 393.8 MB | 14.58 s | 8.36 s | 1.74× |
 | Train round, 6.28 MB | 602 ms | 378 ms | 1.59× |

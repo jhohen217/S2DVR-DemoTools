@@ -1,6 +1,6 @@
 # S2DVR Upgrade · What changed
 
-**[Download DemoTools](https://github.com/jhohen217/S2DVR-DemoTools/releases/latest)** · [Command guide](USAGE.md) · [Benchmark details](PERFORMANCE.md#verified-conversion-against-chetdejong-v102)
+**[Download DemoTools](https://github.com/jhohen217/S2DVR-DemoTools/releases/latest)** · [Command guide](USAGE.md) · [Benchmark details](PERFORMANCE.md#verified-conversion-speed-vs-upstream-v102)
 
 ## Updates in DemoTools through v1.10.0
 
@@ -10,7 +10,7 @@
 - **Embedded history.** `metadata` reports trim, upgrade and repair versions, the original map and recorded edits when available. The parser carries history into DuckDB and S2R.
 - **Reversible edits in the [companion writer](../README.md#selective-undo-and-redo).** Toggle individual edits, including lighting, map swaps, switches and inspections. Cascade restores linked edits together. Strict rejects conflicts. Adaptive can move an inspection up to 64 ticks or use another active item on the same player. Independent scalar changes can share a packet when their original values are verifiable.
 
-## Changes from ChetdeJong v1.0.2
+## Changes since upstream v1.0.2
 
 | Feature | What changed |
 | --- | --- |
@@ -26,10 +26,10 @@
 
 ## Verified conversion speed
 
-In a [five-run comparison](PERFORMANCE.md#verified-conversion-against-chetdejong-v102), the DemoTools v1.10.0 upgrader ran **1.74×** as fast on a full match, **1.59×** on one round and **2.41×** on a batch of 22 clips. Both tools targeted 1.41.5.5 with verification enabled.
+In a [five-run comparison](PERFORMANCE.md#verified-conversion-speed-vs-upstream-v102), the DemoTools v1.10.0 upgrader ran **1.74×** as fast on a full match, **1.59×** on one round and **2.41×** on a batch of 22 clips. Both tools targeted 1.41.5.5 with verification enabled.
 
 ## Credits and license
 
-Based on [ChetdeJong’s v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403). See the [original conversion stages](https://github.com/ChetdeJong/cs2-demo-upgrade/blob/0224e04c3e3631e232bcbe640263fa0b2f23a403/README.md#conversion-stages) and [LaihoE’s demo format research](https://github.com/LaihoE/demoparser).
+Based on [upstream v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403). See the [original conversion stages](https://github.com/ChetdeJong/cs2-demo-upgrade/blob/0224e04c3e3631e232bcbe640263fa0b2f23a403/README.md#conversion-stages) and [LaihoE’s demo format research](https://github.com/LaihoE/demoparser).
 
 Copyright © 2026 ChetdeJong. [GPL-3.0-or-later](LICENSE), without warranty. Valve retains ownership of its game data. This project is unofficial and has no affiliation with Valve.
