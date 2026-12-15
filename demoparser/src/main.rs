@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     }
 
     // Parse command line arguments
-    let (arg_map, input_paths) = utils::parse_arguments(&args);
+    let (arg_map, mut input_paths) = utils::parse_arguments(&args);
 
     // Answered before anything else, including the input-path check: a host application asks what
     // this build supports before it has decided what to run. The generic argument reader accepts
@@ -71,6 +71,12 @@ async fn main() -> Result<()> {
     if arg_map.contains_key("capabilities") {
         println!("{}", progress_json::capabilities());
         return Ok(());
+    }
+
+    if let Some(list) = arg_map.get("input-list") {
+        let paths = std::fs::read_to_string(list)?;
+        input_paths.extend(paths.trim_start_matches('\u{feff}').lines()
+            .filter(|s| !s.is_empty()).map(std::path::PathBuf::from));
     }
 
     // Check for required input paths
@@ -108,6 +114,12 @@ async fn main() -> Result<()> {
         }
         config.parser.upgrade_trimmed_demos = true;
         println!("Pre-AnimGraph2 demo upgrading enabled for trimmed round clips.");
+    }
+    if arg_map.contains_key("keep-source") {
+        if arg_map.contains_key("delete-source-after-trim") {
+            anyhow::bail!("--keep-source conflicts with --delete-source-after-trim");
+        }
+        config.parser.delete_source_after_trim = false;
     }
     if arg_map.contains_key("delete-source-after-trim") {
         if !config.parser.trim_collection_rounds {
@@ -179,10 +191,24 @@ async fn main() -> Result<()> {
             signal_cancel.store(true, Ordering::Relaxed);
         }
     });
+    let control = arg_map.get("control-dir").map(std::path::PathBuf::from);
+    let control_cancel = cancel.clone();
+    let requested_stop = control.clone();
     let result = run_parsing(
         input_paths,
         config.clone(),
         move |event| {
+            if let (Some(dir), ProgressEvent::BatchStarted { .. }) = (&control, &event) {
+                while dir.join("pause").exists() && !dir.join("stop").exists()
+                    && !control_cancel.load(Ordering::Relaxed)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                if dir.join("stop").exists() {
+                    control_cancel.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
             if let ProgressEvent::Finished { total_successful, total_failed, .. } = &event {
                 record_failure.store(*total_successful == 0 && *total_failed > 0, Ordering::Relaxed);
             }
@@ -271,6 +297,9 @@ async fn main() -> Result<()> {
     signal_handler.abort();
     let (batch_results, tbt_results) = result?;
     if cancel.load(Ordering::Relaxed) {
+        if requested_stop.is_some_and(|dir| dir.join("stop").exists()) && !all_failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         anyhow::bail!("Canceled after finalizing committed catalogs");
     }
 
@@ -362,7 +391,7 @@ async fn run_fetch_cli(argv: &[String]) -> Result<()> {
     let request = demoparser::fetch_pipeline::FetchRequest {
         matches, output: args.output.or(settings.output_directory).unwrap_or_else(|| "D:/".into()),
         report_directory: args.report_directory,
-        concurrency: args.concurrency.map(usize::from).or(settings.concurrency).unwrap_or(3),
+        concurrency: args.concurrency.map(usize::from).or(settings.concurrency).unwrap_or(0),
         parse_batch_size: args.parse_batch_size as usize, mode: args.mode,
     };
     let report = demoparser::fetch_pipeline::run_fetch(request, client, config, cancel, callback, move |event| {

@@ -26,6 +26,14 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 
 The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. Round discovery and parser checks skip the compressed contents of animation headers and animation data. They cannot detect corruption confined to those payloads. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
+### Automatic scheduling
+
+The native tools size work from the processor, available memory, storage and workload. On Windows the shared scheduler prefers performance cores and distinguishes rotating drives, SSDs, NVMe and network shares. It checks available memory again before admitting more work and adapts to completed batches. The parser keeps prefetched batches intact. A split can increase the reported batch count. Single-file operations process the file supplied to them.
+
+Pass the whole queue in one invocation so the scheduler can see it. The parser accepts directories or a UTF-8 file with one input path per line via `--input-list`. With `--control-dir` set, it checks for `pause` and `stop` files at batch boundaries. Run .\Run-Trimmer.ps1 -InputDirectory D:\matches to trim compressed matches with your parser configuration. It preserves source files, uses Enter to pause or resume and Q to stop at a batch boundary.
+
+Leave threads and max_concurrent_files at zero for automatic parsing. A positive max_concurrent_files sets the number of files per batch up to the parsing pool size. Upgrade worker and thread options set CPU limits. Fetch uses automatic download concurrency and parse handoff sizing by default. Use positive --concurrency and --parse-batch-size values for explicit limits.
+
 ### Compact existing round clips
 
 ```powershell
@@ -36,7 +44,7 @@ The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR
 
 Use the same `--state` directory to resume. It contains the queue lock, per-folder checkpoints, `status.json` and `errors.log`. Create an empty `pause` file there to pause between replacements, remove it to resume, or create `stop` to stop. Use distinct folder names within one state directory. `--limit N` counts checked files including checkpoint hits.
 
-For the Windows console, place `scripts/Compact-Archive.py` beside the writer executable. Use `python Compact-Archive.py --root D:/ --list` to preview the dated folders in chronological order. Replace `--list` with `--in-place` to run. Enter pauses or resumes, and Q requests a stop after the current clip. The progress bar covers the current folder and the ETA covers the queue.
+For the Windows console, place `scripts/Compact-Archive.py` beside the writer executable. Use `python Compact-Archive.py --root D:/ --list` to preview the dated folders in chronological order. Replace `--list` with `--in-place` to run. Enter pauses or resumes, and Q requests a stop after the current clip. The progress bar counts all clips handled in the current folder, including skips. The ETA covers the queue. Checkpoint hits do not count toward the processing rate.
 
 ## Historical CS2 maps
 

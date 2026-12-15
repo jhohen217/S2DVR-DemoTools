@@ -51,8 +51,8 @@ pub struct Args {
     /// download: save only; trim: catalog + round clips; parse: clips + tick/replay data.
     #[arg(long, value_enum, default_value_t = Mode::Download)]
     pub mode: Mode,
-    /// Concurrent downloads (INI default, otherwise 3).
-    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16))]
+    /// Concurrent downloads (0 = automatic, otherwise 1-16).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=16))]
     pub concurrency: Option<u8>,
     /// Credential INI path; defaults to faceit.ini beside this executable.
     #[arg(long)]
@@ -60,8 +60,8 @@ pub struct Args {
     /// Override parser config.ini for trim/parse modes.
     #[arg(long)]
     pub config: Option<PathBuf>,
-    /// Maximum ready demo files passed to each serial parser job.
-    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=64))]
+    /// Maximum ready demos per parser job (0 = automatic, otherwise 1-64).
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=64))]
     pub parse_batch_size: u8,
     /// Download progress as JSON lines. Parser progress uses s2dvr-parser's existing NDJSON.
     #[arg(long)]

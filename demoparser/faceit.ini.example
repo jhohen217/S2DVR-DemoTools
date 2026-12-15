@@ -4,4 +4,5 @@
 DataApiKey =
 DownloadToken =
 DownloadDirectory = .\matches
-Concurrency = 3
+; 0 = auto, 1-16 = explicit download limit
+Concurrency = 0

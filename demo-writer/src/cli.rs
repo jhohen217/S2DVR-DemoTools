@@ -15,7 +15,6 @@ use crate::trim::{
 use crate::{bitwriter, poserecipe, props, retarget, rounds, serverinfo, suppress, write};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser as ClapParser, Subcommand, ValueEnum};
-use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -2723,8 +2722,6 @@ fn cmd_trim_many(args: &TrimArgs, list: &str, upgrader: Option<crate::upgrader::
         requested.len()
     );
     let (all, demo_index, schema) = demo.scan_for_trim(trim::resolve_trim_source)?;
-    let files = requested.len().min(rayon::current_num_threads());
-    let upgrader = upgrader.map(|ctx| ctx.for_concurrent_files(files));
     eprintln!(
         "  {} rounds in {:.1}s",
         all.len(),
@@ -2750,10 +2747,14 @@ fn cmd_trim_many(args: &TrimArgs, list: &str, upgrader: Option<crate::upgrader::
     let source_stem = source_demo_stem(&args.demo)?;
 
     println!("batch             {} distinct round clips", requested.len());
-    let logs: Vec<String> = requested
-        .par_iter()
-        .zip(windows.par_iter())
-        .map(|(&number, &(start_tick, end_tick))| {
+    let logs = trim::schedule_rounds(
+        output_directory,
+        requested.len(),
+        demo.len(),
+        upgrader.as_ref(),
+        |index, context| {
+            let number = requested[index];
+            let (start_tick, end_tick) = windows[index];
             let file_stem = format!("{source_stem}_r{number}");
             let output = output_directory.join(format!("{file_stem}.dem"));
             let json_report = args
@@ -2774,11 +2775,11 @@ fn cmd_trim_many(args: &TrimArgs, list: &str, upgrader: Option<crate::upgrader::
                 args.dry_run,
                 args.force,
                 args.no_parse_check,
-                upgrader.as_ref(),
+                context,
                 packed_anim.as_ref(),
             )
-        })
-        .collect::<Result<Vec<_>>>()?;
+        },
+    )?;
 
     for (clip_index, (number, log)) in requested.iter().zip(logs.iter()).enumerate() {
         println!(

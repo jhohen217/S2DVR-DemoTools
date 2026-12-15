@@ -135,7 +135,7 @@ pub fn capabilities() -> String {
             "download_layout": "MonthYY/match-id.dem.gz (or .dem.zst/.dem); additional maps use -mapN",
             "availability_search": {"flag":"--oldest-available", "default_search_days":365, "default_probe_budget":64, "oldest_first":true, "cleanup_flag":"--purge-expired"},
         },
-        "features": ["verified-source-cleanup-v1", "s2r-world-entities-v1", "s2r-utility-binary-v2", "s2r-utility-authority-v1", "boolean-flags-preserve-inputs-v1", "legacy-round-checkpoint-prefix-v1", "s2r-weapon-material-inputs-v1", "s2r-input-mask-source-v1", "folder-storage-v2",
+        "features": ["adaptive-batching-v1", "input-list", "control-dir", "keep-source", "compact", "verified-source-cleanup-v1", "s2r-world-entities-v1", "s2r-utility-binary-v2", "s2r-utility-authority-v1", "boolean-flags-preserve-inputs-v1", "legacy-round-checkpoint-prefix-v1", "s2r-weapon-material-inputs-v1", "s2r-input-mask-source-v1", "folder-storage-v2",
                 "round-local-replay", "pipeline-seconds-per-demo", "phase-timing", "trim-before-replay", "ndjson", "select", "asset-refresh-only", "canonical-demo-identity", "repair-catalog", "catalog-repair-bulk", "dem-metadata-backfill", "trim", "trim-many", "trim-integrated", "trim-type-filter", "dem-identity-card-v1", "dem-v2-full-round-tail", "s2r-v11-stable-player-indexes", "suppress-shots-v1", "demo-upgrade-v1", "upgrade-trimmed-v1", "upgrade-catalog-v1", "upgrade-ndjson-v1", "faceit-fetch", "faceit-fetch-batch", "faceit-fetch-pipeline", "faceit-portable-ini", "faceit-oldest-available", "faceit-expired-queue-cleanup"],
         "upgrader": {
             "commands": ["upgrade", "upgrade-catalog"],

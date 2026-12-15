@@ -11,7 +11,7 @@ Copy `faceit.ini.example` to `faceit.ini` next to the parser. Leave existing loc
 DataApiKey =
 DownloadToken =
 DownloadDirectory = .\matches
-Concurrency = 3
+Concurrency = 0
 ```
 
 Fill in your own FACEIT Data API key and Downloads API token locally. See the [FACEIT Downloads API guide](https://docs.faceit.com/getting-started/Guides/download-api/) for access requirements. The package contains no credentials.
@@ -82,9 +82,9 @@ trees after verified publication. Trim-only mode does not generate S2Rs.
 
 ## Batch operation and reruns
 
-Up to `Concurrency` matches download at a time (default 3, allowed 1–16). Parser calls are serialized
+Up to `Concurrency` matches download at a time (0 selects automatic concurrency, 1–16 sets a limit). Parser calls are serialized
 to avoid simultaneous writes to the same catalog. Ready files are processed as soon as available,
-up to `--parse-batch-size` files per parser job (default 8, allowed 1–64); downloading continues while
+up to `--parse-batch-size` files per parser job (0 uses available memory and throughput, 1–64 sets a limit); downloading continues while
 the parser works. Completed maps from a partially failed match can still be parsed.
 
 Transfers stream to unique temporary `.part` files in the destination. The complete compressed

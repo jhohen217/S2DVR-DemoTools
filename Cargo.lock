@@ -1286,6 +1286,7 @@ dependencies = [
  "anyhow",
  "clap",
  "cs2-demo-upgrade-core",
+ "demo-scheduling",
  "demo-writer",
  "memmap2 0.9.5",
  "mimalloc",
@@ -1392,6 +1393,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "demo-scheduling"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "demo-writer"
 version = "0.1.0"
 dependencies = [
@@ -1400,6 +1409,7 @@ dependencies = [
  "clap",
  "crc32fast",
  "csgoproto",
+ "demo-scheduling",
  "memmap2 0.9.5",
  "mimalloc",
  "parser",
@@ -1422,6 +1432,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "demo-scheduling",
  "flate2",
  "httpdate",
  "reqwest",
@@ -1447,6 +1458,7 @@ dependencies = [
  "configparser 3.1.0",
  "crc32fast",
  "dashmap",
+ "demo-scheduling",
  "demo-writer",
  "demofetch",
  "duckdb",
@@ -1466,7 +1478,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
- "windows",
  "zstd",
 ]
 

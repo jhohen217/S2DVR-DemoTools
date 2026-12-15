@@ -105,10 +105,7 @@ fn external_convert(input: &[u8], threads: usize) -> Result<Vec<u8>> {
 
 pub fn resolve_worker_count(requested: usize) -> usize {
 	if requested == 0 {
-		std::thread::available_parallelism()
-			.map(|n| n.get())
-			.unwrap_or(4)
-			.min(16)
+		demo_scheduling::cpu_threads().min(16)
 	} else {
 		requested
 	}
@@ -836,25 +833,20 @@ where
 {
 	let sizes: Vec<u64> = items.iter().map(|(_, len)| *len).collect();
 	let (outer_workers, suppress_inner_parallel) = resolve_batch_concurrency(&sizes, resolved_workers);
-	let next_idx = std::sync::atomic::AtomicUsize::new(0);
-	let results_buf = std::sync::Mutex::new(Vec::with_capacity(items.len()));
+	let Some((first, _)) = items.first() else { return Ok(Vec::new()) };
+	let mut schedule = demo_scheduling::Scheduler::new(demo_scheduling::Workload::Upgrade, first, outer_workers);
 	let pool = rayon::ThreadPoolBuilder::new().num_threads(resolved_workers).build()?;
-	pool.install(|| {
-		(0..outer_workers).into_par_iter().for_each(|_| {
-			let _batch_guard = crate::BatchWorkerGuard::enter(suppress_inner_parallel);
-			loop {
-				let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-				let Some((path, _)) = items.get(idx) else {
-					break;
-				};
-				let value = process(path, (resolved_workers / outer_workers).max(1));
-				results_buf.lock().unwrap().push((idx, value));
-			}
-		});
-	});
-	let mut indexed = results_buf.into_inner().unwrap();
-	indexed.sort_by_key(|(idx, _)| *idx);
-	Ok(indexed)
+	let mut results = Vec::with_capacity(items.len());
+	schedule.batches(items.len(), |idx| demo_scheduling::upgrade_bytes(items[idx].1, false), |range| {
+		let threads = (resolved_workers / range.len()).max(1);
+		let batch = pool.install(|| range.into_par_iter().map(|idx| {
+			let _guard = crate::BatchWorkerGuard::enter(suppress_inner_parallel && threads == 1);
+			(idx, process(&items[idx].0, threads))
+		}).collect::<Vec<_>>());
+		results.extend(batch);
+		Ok::<_, anyhow::Error>(())
+	})?;
+	Ok(results)
 }
 
 pub fn upgrade_batch_with_progress<F>(

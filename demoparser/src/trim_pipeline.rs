@@ -18,15 +18,8 @@ use std::time::UNIX_EPOCH;
 
 /// Trimming is I/O- and CPU-heavy, so keep it off the parsing pool and avoid saturating the
 /// source/output drives. The pool is constructed once for the parser run and reused by batches.
-pub const DEFAULT_TRIM_CONCURRENCY: usize = 3;
-
 pub fn default_trim_concurrency() -> usize {
-    (std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        * 3
-        / 4)
-        .clamp(4, 12)
+    demo_scheduling::cpu_threads().min(12)
 }
 
 /// Cleanup is allowed only for a complete, unselected trim import. A verified DEM clip and its
@@ -530,7 +523,19 @@ where
     // `collect` on this indexed parallel iterator preserves the input order. That lets the
     // sequential fan-out below preserve catalog/source ordering while all physical clip work
     // happens on the dedicated pool.
-    trim_pool.install(|| plans.par_iter().map(trim).collect())
+    let Some(first) = plans.first() else { return Ok(Vec::new()) };
+    let mut schedule = demo_scheduling::Scheduler::new(
+        demo_scheduling::Workload::Trim, &first.original_path, trim_pool.current_num_threads(),
+    );
+    let mut outcomes = Vec::with_capacity(plans.len());
+    schedule.batches(plans.len(), |i| {
+        crate::batch_sizing::estimate_demo_bytes(&plans[i].materialized_path).unwrap_or(256 << 20)
+    }, |range| {
+        let batch = trim_pool.install(|| plans[range].par_iter().map(&trim).collect::<Result<Vec<_>>>())?;
+        outcomes.extend(batch);
+        Ok::<_, anyhow::Error>(())
+    })?;
+    Ok(outcomes)
 }
 
 fn preflight_and_trim_all<F>(

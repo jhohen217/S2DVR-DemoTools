@@ -36,7 +36,7 @@ batch_size = 32
 
 [Batch]
 # Number of threads to use for parallel processing
-# 0 = auto-detect (recommended - uses 100% of available cores, while reserving a single thread for background decompression tasks)
+# 0 = auto-detect (recommended). Prefer performance cores on Windows hybrid processors.
 # Any positive number = manually specify thread count
 threads = 0
 # Number of batches to pre-decompress ahead of time
@@ -48,7 +48,7 @@ threads = 0
 prefetch_depth = 1
 # Maximum demos held in memory and processed at the same time.
 # 0 = auto (recommended): contiguous batches are built in discovery order, with at most the
-#     parsing thread count and enough individually estimated demos to fit free RAM. Compressed
+#     parsing pool and storage limits. RAM and throughput are rechecked during the run. Compressed
 #     demos are assumed to expand ~4x; an oversized or unreadable source is isolated so it does
 #     not throttle unrelated sources. This adapts to each machine without reordering inputs.
 # Any positive number pins it (still capped at the parsing thread count, since more demos

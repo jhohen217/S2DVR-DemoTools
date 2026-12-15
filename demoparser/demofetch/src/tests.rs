@@ -104,7 +104,7 @@ fn portable_ini_preserves_paths_and_redacts_credentials() {
     );
     assert_eq!(settings.concurrency, Some(4));
     assert!(!format!("{:?}", settings.credentials).contains("secret"));
-    assert!(settings::Settings::parse("[FACEIT]\nConcurrency=0").is_err());
+    assert_eq!(settings::Settings::parse("[FACEIT]\nConcurrency=0").unwrap().concurrency, Some(0));
     assert!(settings::Settings::parse("[FACEIT]\nConcurrency=17").is_err());
     assert!(settings::Settings::parse("[FACEIT]\nConcurrency=secret")
         .unwrap_err()
@@ -307,6 +307,24 @@ async fn cancellation_never_starts_new_network_work() {
         .await;
     assert!(result.error.unwrap().contains("Canceled"));
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn automatic_concurrency_drains_all_matches_and_closes_the_queue() {
+    let ids = vec![ID.to_owned(), "1-038d7563-8f22-4531-a070-25e61d75ef40".to_owned()];
+    let (client, server) = mock(|_| {
+        (0..2).map(|_| json(serde_json::json!({"demo_url": []}))).collect()
+    }).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+    download_batch(client, ids, directory.path().into(), 0, cancel(), callback(), sender)
+        .await.unwrap();
+    for _ in 0..2 {
+        let result = receiver.recv().await.unwrap();
+        assert!(result.error.unwrap().contains("not ready"));
+    }
+    assert!(receiver.recv().await.is_none());
+    server.await.unwrap();
 }
 
 #[tokio::test]

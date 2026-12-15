@@ -87,10 +87,10 @@ impl Settings {
                 }
                 ("faceit", "concurrency") if !value.is_empty() => {
                     let concurrency: usize = value.parse().map_err(|_| {
-                        anyhow::anyhow!("FACEIT Concurrency must be a number from 1 to 16")
+                        anyhow::anyhow!("FACEIT Concurrency must be a number from 0 to 16")
                     })?;
-                    if !(1..=16).contains(&concurrency) {
-                        bail!("FACEIT Concurrency must be between 1 and 16");
+                    if concurrency > 16 {
+                        bail!("FACEIT Concurrency must be between 0 and 16");
                     }
                     settings.concurrency = Some(concurrency);
                 }

@@ -16,6 +16,7 @@ name = "s2dvr-writer"
 path = "src/main.rs"
 
 [dependencies]
+demo-scheduling.workspace = true
 crc32fast = "1"
 parser = { path = "../src/parser" }
 csgoproto = { path = "../src/csgoproto" }
@@ -35,10 +36,7 @@ tempfile = "3.14"
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }
-windows-sys = { version = "0.59", features = [
-    "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl",
-    "Win32_System_SystemInformation", "Win32_System_WindowsProgramming",
-] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
 
 [build-dependencies]
 zstd = "0.13"

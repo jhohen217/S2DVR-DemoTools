@@ -76,9 +76,9 @@ class ConsoleProgress:
                 if days:
                     duration = f'{days}d {duration}'
                 eta = f' | Queue ETA ~{duration}'
-        heading = (f"{row['status']} {row['folder']} | {current:,}/{total:,} checked | "
+        heading = (f"{row['status']} {row['folder']} | {current:,}/{total:,} handled | "
                    f"{row['remaining']:,} left | {row['demos_per_second']:.2f} demos/s | {row['errors']} errors{eta}")
-        details = (f" | batch {row.get('batch_size', 1)} | {row['compacted']:,} replaced | {row['skipped']:,} skipped | "
+        details = (f" | {row['compacted']:,} replaced | {row['skipped']:,} skipped | batch {row.get('batch_size', 1)} | "
                    f"{row['bytes_saved']/1e9:.2f} GB saved")
         if show_host:
             details = f" | {row['host']}" + details
@@ -100,6 +100,8 @@ class ConsoleProgress:
 
         fraction = current / total if total else 0
         percent = f"{fraction:.1%}" if total else "0%"
+        if columns >= 60:
+            percent += " of folder (includes skips)"
         width = max(0, min(48, columns - len(percent) - 3))
         filled = int(width * fraction)
         bar = '[' + '#' * filled + '-' * (width - filled) + '] ' + percent

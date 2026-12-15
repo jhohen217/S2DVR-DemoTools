@@ -124,9 +124,7 @@ impl ConvertOptions {
 		let cap = 16;
 		let threads = cli.threads.map_or_else(
 			|| {
-				std::thread::available_parallelism()
-					.map_or(1, std::num::NonZeroUsize::get)
-					.min(cap)
+				demo_scheduling::cpu_threads().min(cap)
 			},
 			std::num::NonZeroUsize::get,
 		);
@@ -691,7 +689,7 @@ fn print_batch_found(inputs: &[PathBuf], jobs: &[BatchJob], recursive: bool) {
 	}
 }
 
-fn convert_batch(jobs: &[BatchJob], options: ConvertOptions, workers: usize, cli: &Cli) -> usize {
+fn convert_batch(jobs: &[BatchJob], options: ConvertOptions, workers: usize, cli: &Cli) -> Result<usize> {
 	use std::sync::atomic::{AtomicUsize, Ordering};
 
 	let total = jobs.len();
@@ -701,51 +699,57 @@ fn convert_batch(jobs: &[BatchJob], options: ConvertOptions, workers: usize, cli
 		let _ = std::io::stdout().flush();
 	}
 
-	let next = AtomicUsize::new(0);
+	let mut schedule = demo_scheduling::Scheduler::new(demo_scheduling::Workload::Upgrade, &jobs[0].input, workers);
 	let failed = AtomicUsize::new(0);
 	let completed = Mutex::new(0usize);
-	let worker = || {
-		loop {
-			let index = next.fetch_add(1, Ordering::Relaxed);
-			let Some(job) = jobs.get(index) else { break };
-			if cli.json {
-				if convert_one_json(&job.input, &job.output, options).is_err() {
-					failed.fetch_add(1, Ordering::Relaxed);
-				}
-				continue;
-			}
-
-			let path = job.input.display();
-			if serial {
-				println!("[{}/{total}] {path}", index + 1);
-			}
-			let result = convert_one_text(&job.input, &job.output, options, cli.verbose, serial);
-			let mut done = completed.lock().unwrap();
-			*done += 1;
-			match result {
-				Ok(summary) => {
-					if !serial {
-						println!("[{done}/{total}] {path}");
-					}
-					print!("{summary}");
-				}
-				Err(err) => {
-					failed.fetch_add(1, Ordering::Relaxed);
-					if !serial {
-						eprint!("[{done}/{total}] ");
-					}
-					eprintln!("error: {path}: {err:#}");
-				}
-			}
-		}
+	let estimate = |idx: usize| {
+		let input = &jobs[idx].input;
+		std::fs::metadata(input).map_or(u64::MAX, |meta| {
+			demo_scheduling::upgrade_bytes(meta.len(), io_ops::is_archive(input))
+		})
 	};
-	std::thread::scope(|scope| {
-		for _ in 1..workers {
-			scope.spawn(worker);
-		}
-		worker();
-	});
-	failed.into_inner()
+	schedule.batches(total, estimate, |range| {
+		std::thread::scope(|scope| {
+			for index in range {
+				let job = &jobs[index];
+				let failed = &failed;
+				let completed = &completed;
+				scope.spawn(move || {
+					if cli.json {
+						if convert_one_json(&job.input, &job.output, options).is_err() {
+							failed.fetch_add(1, Ordering::Relaxed);
+						}
+						return;
+					}
+
+					let path = job.input.display();
+					if serial {
+						println!("[{}/{total}] {path}", index + 1);
+					}
+					let result = convert_one_text(&job.input, &job.output, options, cli.verbose, serial);
+					let mut done = completed.lock().unwrap();
+					*done += 1;
+					match result {
+						Ok(summary) => {
+							if !serial {
+								println!("[{done}/{total}] {path}");
+							}
+							print!("{summary}");
+						}
+						Err(err) => {
+							failed.fetch_add(1, Ordering::Relaxed);
+							if !serial {
+								eprint!("[{done}/{total}] ");
+							}
+							eprintln!("error: {path}: {err:#}");
+						}
+					}
+				});
+			}
+		});
+		Ok::<_, anyhow::Error>(())
+	})?;
+	Ok(failed.into_inner())
 }
 
 fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
@@ -805,9 +809,8 @@ fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
 		std::fs::metadata(&jobs[0].input).map_or(u64::MAX, |m| m.len())
 	};
 	let (batch_workers, threads_per_job) = batch_layout(options.threads, jobs.len(), largest);
-	let options = options.with_threads(threads_per_job);
 	let batch_start = Instant::now();
-	let failed = convert_batch(&jobs, options, batch_workers, cli);
+	let failed = convert_batch(&jobs, options.with_threads(threads_per_job), batch_workers, cli)?;
 	if cli.json {
 		return Ok(if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE });
 	}

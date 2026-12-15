@@ -41,7 +41,7 @@ impl Default for State {
                 .into_owned(),
             data_key: settings.credentials.data_key,
             download_token: settings.credentials.download_token,
-            concurrency: settings.concurrency.unwrap_or(3).to_string(),
+            concurrency: settings.concurrency.unwrap_or(0).to_string(),
             status,
             job: None,
             generation: 0,
@@ -117,7 +117,7 @@ pub fn view(app: &BrowserApp) -> Element<'_, Message, Theme, iced::Renderer> {
     let download_token = text_input("Downloads API token", &state.download_token)
         .secure(true)
         .size(12);
-    let concurrency = text_input("3", &state.concurrency).size(12).width(50);
+    let concurrency = text_input("Auto", &state.concurrency).size(12).width(50);
     let busy = app.is_parsing;
     let mut file_button =
         button(text("Load ACE file").size(12)).style(style::Button::ControlPanelLabel(false));
@@ -170,7 +170,7 @@ pub fn view(app: &BrowserApp) -> Element<'_, Message, Theme, iced::Renderer> {
             row![
                 output_input,
                 folder_button,
-                text("Concurrent").size(12),
+                text("Concurrent (0 = auto)").size(12),
                 concurrency
             ]
             .spacing(6)
@@ -285,9 +285,10 @@ pub fn handle(app: &mut BrowserApp, message: FetchMessage) -> Command<Message> {
                 if app.fetch.output.trim().is_empty() {
                     anyhow::bail!("Choose a download folder");
                 }
-                let concurrency: usize = app.fetch.concurrency.parse()?;
-                if !(1..=16).contains(&concurrency) {
-                    anyhow::bail!("Use 1–16 concurrent downloads");
+                let value = app.fetch.concurrency.trim();
+                let concurrency: usize = if value.is_empty() { 0 } else { value.parse()? };
+                if concurrency > 16 {
+                    anyhow::bail!("Use 0 for automatic or 1–16 concurrent downloads");
                 }
                 let client = FaceitClient::new(Credentials {
                     data_key: app.fetch.data_key.clone(),
@@ -320,7 +321,7 @@ pub fn handle(app: &mut BrowserApp, message: FetchMessage) -> Command<Message> {
                         output: app.fetch.output.trim().into(),
                         report_directory: None,
                         concurrency,
-                        parse_batch_size: 8,
+                        parse_batch_size: 0,
                         mode,
                     },
                     client,

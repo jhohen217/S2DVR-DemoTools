@@ -60,6 +60,20 @@ impl InputKind {
     }
 }
 
+// Count archives protected by existing clips even when the whole queue is
+// already complete. Unrelated representations are outside the requested queue.
+fn select_inputs(mut entries: Vec<PathBuf>, kind: InputKind) -> (Vec<PathBuf>, usize) {
+    let mut skipped = 0;
+    entries.retain(|path| {
+        let accepted = kind.accepts(path);
+        if !accepted && kind == InputKind::Archives && parser::compression::Compression::from_path(path).is_some() {
+            skipped += 1;
+        }
+        accepted
+    });
+    (entries, skipped)
+}
+
 use batch_processor::{
     add_batch_collections_to_buffer, finalize_duckdb_writes, write_buffered_assets_to_duckdb,
     write_buffered_collections_in_run,
@@ -205,7 +219,8 @@ where
     let use_hybrid = !topology.p_cores.is_empty();
 
     let (parsing_pool, decompression_pool) = if use_hybrid {
-        let mut p_core_logical_masks = topology.p_cores.clone();
+        let mut p_core_logical_masks = topology.p_cores;
+        p_core_logical_masks.truncate(demo_scheduling::cpu_threads());
 
         // If manual thread count is set in config (e.g. 12 parsing threads),
         // respect it by limiting usages of P-core logical threads to that count.
@@ -297,15 +312,13 @@ where
     };
 
     // Find all demo files
-    let entries = utils::find_demo_files_with_catalog(&input_paths, &config.paths.parser_output)?
-        .into_iter()
-        .filter(|path| input_kind.accepts(path))
-        .collect::<Vec<_>>();
+    let discovered = utils::find_demo_files_with_catalog(&input_paths, &config.paths.parser_output)?;
+    let (entries, mut total_skipped) = select_inputs(discovered, input_kind);
 
     if entries.is_empty() {
         progress_callback(ProgressEvent::PipelineMetrics {
             completed_demos: 0,
-            skipped_demos: 0,
+            skipped_demos: total_skipped,
             failed_demos: 0,
             elapsed: run_started.elapsed().as_secs_f64(),
             final_sample: true,
@@ -324,7 +337,6 @@ where
     // Track processing statistics
     let mut total_successful = 0;
     let mut total_failed = 0;
-    let mut total_skipped = 0;
 
     let mut entries = entries;
 
@@ -569,11 +581,27 @@ where
     // auto-detects; a positive value preserves the fixed-count manual override.
     let cpu_threads = parsing_pool.current_num_threads().max(1);
     let total_files = entries.len();
+    let workload = if config.parser.process_tick_data {
+        demo_scheduling::Workload::Replay
+    } else {
+        demo_scheduling::Workload::Parse
+    };
+    let mut scheduler = demo_scheduling::Scheduler::new(
+        workload, entries.first().map_or(std::path::Path::new("."), |p| p.as_path()), cpu_threads,
+    );
+    let auto = config.batch.max_concurrent_files == 0;
+    // Prefetch keeps expanded bytes alive beside the current parser working set.
+    // Reserve one decompressed copy per lookahead slot when using the RAM cache.
+    let prefetch_depth = config.batch.prefetch_depth;
+    let memory = topology::available_memory_bytes().map(|free| {
+        let depth = if config.paths.ram_unzip { prefetch_depth.min(total_files) } else { 0 };
+        batch_sizing::parser_memory(free, depth, config.parser.process_tick_data)
+    });
     let batch_plan = batch_sizing::build_batch_plan_for_workload(
         entries,
-        cpu_threads,
+        if auto { scheduler.ceiling() } else { cpu_threads },
         Some(config.batch.max_concurrent_files),
-        topology::available_memory_bytes(),
+        memory,
         config.parser.process_tick_data,
     );
 
@@ -582,12 +610,13 @@ where
         eprintln!("Warning: Failed to initialize crash logger: {}", e);
     }
 
-    println!("Batching: {}", batch_plan.reason.describe());
+    println!("Batching: {} (storage {}, prefetch depth {})",
+        batch_plan.reason.describe(), scheduler.storage(), prefetch_depth);
     crash_logger::log_info(&format!("Batching: {}", batch_plan.reason.describe()));
     let collection_filter = Arc::new(collection_filter);
 
-    let batches = batch_plan.batches;
-    let total_batches = batches.len();
+    let mut batches = VecDeque::from(batch_plan.batches);
+    let mut total_batches = batches.len();
 
     crash_logger::log_info(&format!(
         "Starting batch processing: {} files in {} batches",
@@ -607,8 +636,6 @@ where
     ));
     let master_file_lock = Arc::new(DashMap::new());
 
-    let prefetch_depth = config.batch.prefetch_depth;
-
     // Initialize decompression queue based on prefetch_depth
     let mut pending_decompressions: VecDeque<
         tokio::task::JoinHandle<Result<decompression::BatchDecompressedFiles>>,
@@ -619,6 +646,11 @@ where
         let initial_prefetch = prefetch_depth.min(total_batches);
 
         for i in 0..initial_prefetch {
+            if auto {
+                total_batches += batch_sizing::limit_pending(
+                    &mut batches, i, &scheduler, config.parser.process_tick_data,
+                );
+            }
             let batch_to_decompress = batches[i].clone();
             let config_clone = config.clone();
             let pool_clone = decompression_pool.clone();
@@ -650,17 +682,30 @@ where
     // partway still leaves the databases it already wrote with correct totals.
     let mut fatal_batch_error: Option<anyhow::Error> = None;
 
-    for (batch_idx, batch) in batches.iter().enumerate() {
+    let mut completed_batches = 0;
+    while !batches.is_empty() {
+        let batch_idx = completed_batches;
+        // Only change a batch before it enters the decompression queue. Keep earlier
+        // batch numbers stable so hosts can track completed work across a split.
+        if auto && config.batch.prefetch_depth == 0 {
+            total_batches += batch_sizing::limit_pending(&mut batches, 0, &scheduler, config.parser.process_tick_data);
+        }
+        let current_batch = batches.pop_front().unwrap();
+        let batch = &current_batch;
         if cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             break;
         }
 
-        let batch_start = Instant::now();
         progress_callback(ProgressEvent::BatchStarted {
             batch_num: batch_idx + 1,
             total_batches,
             file_count: batch.len(),
         });
+
+        if cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            break;
+        }
+        let batch_start = Instant::now();
 
         // Reset granular progress bars for new batch
         // Set total=0 to indicate inactive state (label will show "Collection"/"Tick" instead of "Writing to Database")
@@ -748,8 +793,13 @@ where
 
         // Prefetch next batch
         if prefetch_depth > 0 {
-            let next_batch_idx = batch_idx + prefetch_depth;
-            if next_batch_idx < total_batches {
+            let next_batch_idx = prefetch_depth - 1;
+            if next_batch_idx < batches.len() {
+                if auto {
+                    total_batches += batch_sizing::limit_pending(
+                        &mut batches, next_batch_idx, &scheduler, config.parser.process_tick_data,
+                    );
+                }
                 let next_batch = batches[next_batch_idx].clone();
                 let config_clone = config.clone();
                 let pool_clone = decompression_pool.clone();
@@ -1237,7 +1287,10 @@ where
         *total_failed += batch_failed;
 
         // Record timing
-        let batch_elapsed = batch_start.elapsed().as_secs_f64();
+        let elapsed = batch_start.elapsed();
+        scheduler.observe(batch_successful, elapsed);
+        completed_batches += 1;
+        let batch_elapsed = elapsed.as_secs_f64();
 
         progress_callback(ProgressEvent::BatchCompleted {
             batch_num: batch_idx + 1,
@@ -1383,6 +1436,18 @@ fn format_error_message(e: &anyhow::Error) -> String {
 mod input_kind_tests {
     use super::InputKind;
     use std::path::Path;
+
+    #[test]
+    fn archive_progress_counts_protected_sources_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("old_r12.dem");
+        std::fs::write(&clip, b"done").unwrap();
+        let fresh = dir.path().join("fresh.dem.zst");
+        let paths = vec![dir.path().join("old.dem.gz"), clip, fresh.clone()];
+        let (inputs, skipped) = super::select_inputs(paths, InputKind::Archives);
+        assert_eq!(skipped, 1);
+        assert_eq!(inputs, [fresh]);
+    }
 
     #[test]
     fn all_accepts_round_clips_and_raw_sources() {

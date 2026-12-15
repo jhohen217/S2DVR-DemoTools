@@ -444,7 +444,7 @@ impl Application for BrowserApp {
                             None
                         },
                         prefetch_depth: 1,
-                        max_concurrent_files: 16,
+                        max_concurrent_files: saved_config.as_ref().map_or(0, |config| config.batch.max_concurrent_files),
                         max_retries: 3,
                         retry_delay: 1.0,
                         show_progress: true,

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "src/csgoproto", "src/parser", "demo-writer", "cs2-demo-upgrade/crates/*",
+    "scheduling", "src/csgoproto", "src/parser", "demo-writer", "cs2-demo-upgrade/crates/*",
     "demoparser", "demoparser/interface", "demoparser/config", "demoparser/demofetch",
     "demoparser/KillCollectionWriter", "demoparser/KillCollectionWriter/KillCollectionMaster",
     "demoparser/CollectionBrowser",
@@ -17,6 +17,7 @@ license = "GPL-3.0-or-later"
 package = "cs2-demo-upgrade"
 
 [workspace.dependencies]
+demo-scheduling = { path = "scheduling" }
 cs2-demo-upgrade-core = { path = "cs2-demo-upgrade/crates/core", default-features = false }
 anyhow = "1.0"
 base64 = "0.22"

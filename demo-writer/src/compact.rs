@@ -3,6 +3,7 @@ mod platform;
 
 use crate::frame;
 use anyhow::{ensure, Context, Result};
+use demo_scheduling::{Scheduler, Workload};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -271,15 +272,6 @@ impl Status {
     }
 }
 
-// Aim for short read bursts. Memory and CPU limits take precedence over measured speed.
-fn batch_target(rate: f64, cpus: usize) -> usize {
-    let cap = (cpus * 2).clamp(2, 24);
-    if rate == 0.0 {
-        return cap.min(4);
-    }
-    (rate * 1.5).ceil().clamp(1.0, cap as f64) as usize
-}
-
 pub(crate) fn run(args: &Args) -> Result<()> {
     ensure!(args.in_place, "compact requires --in-place");
     fs::create_dir_all(&args.state)?;
@@ -321,7 +313,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         row.queue_remaining += files.len();
         queue.push((folder, name, files));
     }
-    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let cpus = demo_scheduling::cpu_threads();
     let mut errors = OpenOptions::new()
         .create(true)
         .append(true)
@@ -332,9 +324,9 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         row.total = files.len();
         row.folder_checked = 0;
         row.file = None;
-        let (storage, threads) = platform::storage(folder);
-        row.storage = storage;
-        row.read_threads = threads.min(cpus);
+        let mut schedule = Scheduler::new(Workload::Compact, folder, cpus);
+        row.storage = schedule.storage();
+        row.read_threads = schedule.readers();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(row.read_threads)
             .build()?;
@@ -346,16 +338,15 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             .open(&journal_path)?;
         row.show(args, "Running")?;
         let mut last = Instant::now();
-        let mut rate = 0.0;
         while row.folder_checked < files.len() {
             if row.stop_requested(args)? {
                 return row.show(args, "Stopped");
             }
-            let mut target = batch_target(rate, cpus);
+            let mut target = schedule.target();
             if args.limit != 0 {
                 target = target.min(args.limit - row.checked);
             }
-            let budget = platform::budget();
+            let budget = schedule.budget();
             let mut buffered = 0_u64;
             let mut batch = Vec::new();
             for path in files[row.folder_checked..].iter().take(target) {
@@ -453,12 +444,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             let inspected = row.inspected - before;
             if inspected > 0 {
                 row.active += elapsed;
-                let speed = inspected as f64 / elapsed.as_secs_f64().max(0.001);
-                rate = if rate == 0.0 {
-                    speed
-                } else {
-                    0.75 * rate + 0.25 * speed
-                };
+                schedule.observe(inspected, elapsed);
             }
             if last.elapsed() >= Duration::from_secs(2) {
                 row.show(args, "Running")?;
@@ -529,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn round_filter_and_batch_limits() {
+    fn round_filter() {
         for file in [
             "full.dem",
             "sample_r.dem",
@@ -540,8 +526,5 @@ mod tests {
             assert!(!round_clip(file));
         }
         assert!(round_clip("1-foo_R12.DEM"));
-        assert_eq!(batch_target(2.0, 8), 3);
-        assert_eq!(batch_target(20.0, 2), 4);
-        assert_eq!(batch_target(100.0, 32), 24);
     }
 }

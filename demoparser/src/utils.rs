@@ -35,7 +35,7 @@ pub fn parse_arguments(args: &[String]) -> (HashMap<String, String>, Vec<PathBuf
             let key = args[i].trim_start_matches("--").to_string();
             // Only value-taking options may consume a following positional path.
             // In particular --ndjson D:\\April25 must not silently drop April25.
-            if matches!(key.as_str(), "padding" | "select" | "source-kind")
+            if matches!(key.as_str(), "padding" | "select" | "source-kind" | "control-dir" | "input-list")
                 && i + 1 < args.len() && !args[i + 1].starts_with("--") {
                 arg_map.insert(key, args[i + 1].clone());
                 i += 2;
@@ -279,13 +279,16 @@ pub fn print_usage(program_name: &str) {
     eprintln!("  demo_paths...   One or more paths to demo files (.dem, .gz, .zst) or directories containing them.");
     eprintln!();
     eprintln!("Options:");
+    eprintln!("  --input-list <file>  Read UTF-8 paths, one per line.");
+    eprintln!("  --control-dir <dir>  Honor pause and stop files between batches.");
     eprintln!("  --padding <number>   Number of ticks to pad before and after the collection.");
     eprintln!(
         "  --trim-collections   Write verified per-round DEM clips and register them in DuckDB."
     );
+    eprintln!("  --keep-source               Preserve source archives even when deletion is configured");
     eprintln!("  --delete-source-after-trim");
     eprintln!(
-        "                       Delete verified raw source .dem files after registration; archives and published round clips are kept."
+        "                       Delete verified source demos and archives after registration. Published round clips are kept."
     );
     eprintln!("  weapon-switch <demo> --entity <pawn> --tick <tick> --list");
     eprintln!("  history <demo> | undo <demo> [--all | --edit N] -o <new.dem> | finalize <demo> -o <new.dem>");
@@ -308,6 +311,17 @@ pub fn print_usage(program_name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_controls_leave_positional_paths_intact() {
+        let args = ["s2dvr-parser", "--input-list", "many files.txt", "--control-dir", "state",
+            "--keep-source", "extra.dem.gz"].map(str::to_string);
+        let (options, inputs) = parse_arguments(&args);
+        assert_eq!(inputs, vec![PathBuf::from("extra.dem.gz")]);
+        assert_eq!(options["input-list"], "many files.txt");
+        assert_eq!(options["control-dir"], "state");
+        assert_eq!(options["keep-source"], "true");
+    }
 
     #[test]
     fn boolean_flags_never_consume_input_folders() {

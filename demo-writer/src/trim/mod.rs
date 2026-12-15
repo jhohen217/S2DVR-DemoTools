@@ -380,6 +380,32 @@ pub(crate) fn resolve_trim_source(demo: &[u8]) -> Result<(Vec<rounds::Round>, De
     Ok((all, demo_index, schema))
 }
 
+// The source is shared across rounds. Account for per-round output, verification,
+// and optional conversion scratch, then reuse the caller's Rayon pool.
+pub(crate) fn schedule_rounds<T: Send>(
+    destination: &Path,
+    count: usize,
+    source_len: usize,
+    upgrader: Option<&crate::upgrader::UpgraderContext>,
+    write: impl Fn(usize, Option<&crate::upgrader::UpgraderContext>) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let mut plan = demo_scheduling::Scheduler::new(
+        demo_scheduling::Workload::Trim, destination, rayon::current_num_threads(),
+    );
+    let estimated = (source_len as u64 / 8).max(64 << 20)
+        .saturating_mul(if upgrader.is_some() { 4 } else { 2 });
+    let mut outputs = Vec::with_capacity(count);
+    plan.batches(count, |_| estimated, |range| {
+        let context = upgrader.map(|ctx| ctx.for_concurrent_files(range.len()));
+        let finished = range.into_par_iter()
+            .map(|i| write(i, context.as_ref()))
+            .collect::<Result<Vec<_>>>()?;
+        outputs.extend(finished);
+        Ok::<_, anyhow::Error>(())
+    })?;
+    Ok(outputs)
+}
+
 /// Reuse round events and optionally fuse in-memory AG2 upgrading before clip verification and
 /// publication, avoiding post-trim disk re-reads and re-hashes. Optional `round_parse_checks`
 /// overrides `options.parse_check` per request index.
@@ -457,14 +483,14 @@ pub fn trim_rounds_verified_with_source_data_and_upgrader(
         .then(|| write::PrePackedAnimFrames::build(demo, &index, policies))
         .flatten();
 
-    let parallel = rayon::current_thread_index().is_some();
-    let files = if parallel { requests.len().min(rayon::current_num_threads()) } else { 1 };
-    let upgrader = upgrader.map(|ctx| ctx.for_concurrent_files(files));
-    let write_request =
-        |(req_idx, (request, &(start_tick, end_tick))): (
-            usize,
-            (&VerifiedRoundTrimRequest, &(i32, i32)),
-        )| {
+    schedule_rounds(
+        &requests[0].destination,
+        requests.len(),
+        demo.len(),
+        upgrader,
+        |req_idx, context| {
+            let request = &requests[req_idx];
+            let (start_tick, end_tick) = windows[req_idx];
             let prepared = boundary.prepare_direct(demo, &index, start_tick, end_tick, policies)?;
             let mut round_options = options;
             if let Some(override_pc) = round_parse_checks.and_then(|s| s.get(req_idx).copied()) {
@@ -478,28 +504,11 @@ pub fn trim_rounds_verified_with_source_data_and_upgrader(
                 request.round,
                 &request.destination,
                 round_options,
-                upgrader.as_ref(),
+                context,
                 packed_anim.as_ref(),
             )
-        };
-    // Integrated imports already run inside a bounded trim pool. Let its idle workers help
-    // with a source containing many rounds; nested Rayon work reuses that same pool. The
-    // standalone API keeps serial clip publication rather than creating an unbounded pool.
-    if parallel {
-        requests
-            .par_iter()
-            .zip(windows.par_iter())
-            .enumerate()
-            .map(write_request)
-            .collect()
-    } else {
-        requests
-            .iter()
-            .zip(windows.iter())
-            .enumerate()
-            .map(write_request)
-            .collect()
-    }
+        },
+    )
 }
 
 #[derive(Debug, Clone)]

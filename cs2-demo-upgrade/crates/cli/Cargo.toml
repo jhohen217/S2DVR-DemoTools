@@ -13,6 +13,7 @@ path = "src/main.rs"
 bench-timings = ["cs2-demo-upgrade-core/bench-timings"]
 
 [dependencies]
+demo-scheduling.workspace = true
 cs2-demo-upgrade-core = { workspace = true, features = ["pack-assets"] }
 demo-writer = { path = "../../../demo-writer" }
 anyhow.workspace = true

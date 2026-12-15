@@ -57,11 +57,11 @@ where
     if request.matches.is_empty() {
         bail!("No matches to download");
     }
-    if !(1..=16).contains(&request.concurrency) {
-        bail!("Download concurrency must be between 1 and 16");
+    if request.concurrency > 16 {
+        bail!("Download concurrency must be between 0 and 16");
     }
-    if !(1..=64).contains(&request.parse_batch_size) {
-        bail!("Parser batch size must be between 1 and 64");
+    if request.parse_batch_size > 64 {
+        bail!("Parser batch size must be between 0 and 64");
     }
     let mut config = if request.mode == Mode::Download {
         None
@@ -86,7 +86,12 @@ where
         ..FetchReport::default()
     };
     demofetch::save_report(&report_path, &report)?;
-    let (sender, mut receiver) = tokio::sync::mpsc::channel(request.concurrency);
+    let cpus = demo_scheduling::cpu_threads();
+    let backlog = if request.concurrency == 0 { cpus.min(8) } else { request.concurrency };
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(backlog);
+    let replay = request.mode == Mode::Parse;
+    let workload = if replay { demo_scheduling::Workload::Replay } else { demo_scheduling::Workload::Parse };
+    let mut schedule = demo_scheduling::Scheduler::new(workload, &request.output, cpus);
     let producer_client = client;
     let downloads = demofetch::download_batch(
         producer_client,
@@ -113,7 +118,14 @@ where
                     channel_closed = true;
                 }
             }
-            while let Ok(result) = receiver.try_recv() {
+            // Keep the channel's backpressure when downloads outrun processing.
+            let ready_limit = if request.parse_batch_size == 0 {
+                schedule.target()
+            } else {
+                request.parse_batch_size
+            };
+            while ready_files.len() < ready_limit {
+                let Ok(result) = receiver.try_recv() else { break };
                 ready_files.extend(result.files.iter().map(|file| file.path.clone()));
                 report.downloads.push(result);
                 demofetch::save_report(&report_path, &report)?;
@@ -125,8 +137,15 @@ where
                 ready_files.clear();
             }
             if !ready_files.is_empty() {
+                let limit = if request.parse_batch_size == 0 {
+                    schedule.count(ready_files.iter().map(|p|
+                        crate::batch_sizing::estimate_demo_bytes_for_workload(p, replay).unwrap_or(u64::MAX)))
+                } else {
+                    request.parse_batch_size.min(ready_files.len())
+                };
+                let start = std::time::Instant::now();
                 let files: Vec<_> = ready_files
-                    .drain(..ready_files.len().min(request.parse_batch_size))
+                    .drain(..limit)
                     .collect();
                 let callback = parser_callback.clone();
                 let outcome = run_parsing(
@@ -139,6 +158,7 @@ where
                     Some(cancel.clone()),
                 )
                 .await;
+                schedule.observe(files.len(), start.elapsed());
                 let errors = match outcome {
                     Ok((batch, _)) => batch
                         .errors

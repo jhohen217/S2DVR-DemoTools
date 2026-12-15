@@ -856,14 +856,20 @@ pub async fn download_batch(
     callback: Callback,
     ready: tokio::sync::mpsc::Sender<MatchResult>,
 ) -> Result<()> {
-    if !(1..=16).contains(&concurrency) {
-        bail!("Download concurrency must be between 1 and 16");
+    if concurrency > 16 {
+        bail!("Download concurrency must be between 0 and 16");
     }
     callback(Event::Started { matches: ids.len() });
     let mut jobs = tokio::task::JoinSet::new();
     let mut ids = ids.into_iter();
+    let mut schedule = demo_scheduling::Scheduler::new(
+        demo_scheduling::Workload::Download, &output, demo_scheduling::cpu_threads(),
+    );
+    let mut window = std::time::Instant::now();
+    let mut completed = 0;
     loop {
-        while jobs.len() < concurrency && !cancel.load(Ordering::Relaxed) {
+        let limit = if concurrency == 0 { schedule.count(std::iter::repeat(64 << 20)) } else { concurrency };
+        while jobs.len() < limit && !cancel.load(Ordering::Relaxed) {
             let Some(id) = ids.next() else {
                 break;
             };
@@ -875,6 +881,14 @@ pub async fn download_batch(
             break;
         };
         let result = result.context("Download worker failed")?;
+        if concurrency == 0 {
+            completed += 1;
+            if completed >= limit {
+                schedule.observe(completed, window.elapsed());
+                completed = 0;
+                window = std::time::Instant::now();
+            }
+        }
         callback(Event::MatchCompleted {
             result: result.clone(),
         });

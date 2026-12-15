@@ -22,6 +22,11 @@ const TRIM_MEMORY_MULTIPLIER: f64 = 4.0;
 const REPLAY_MEMORY_MULTIPLIER: f64 = 15.0;
 const REPLAY_MINIMUM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+pub(crate) fn parser_memory(free: u64, depth: usize, replays: bool) -> u64 {
+    let multiplier = if replays { REPLAY_MEMORY_MULTIPLIER } else { TRIM_MEMORY_MULTIPLIER } as u64;
+    free.saturating_mul(multiplier) / multiplier.saturating_add(depth as u64)
+}
+
 /// A contiguous batch plan plus the decision used to construct it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchPlan {
@@ -129,7 +134,7 @@ pub fn estimate_demo_bytes(path: impl AsRef<Path>) -> Option<u64> {
     estimate_demo_bytes_for_workload(path.as_ref(), false)
 }
 
-fn estimate_demo_bytes_for_workload(path: &Path, process_replays: bool) -> Option<u64> {
+pub(crate) fn estimate_demo_bytes_for_workload(path: &Path, process_replays: bool) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
     let on_disk = meta.len() as f64;
     use parser::compression::Compression;
@@ -269,6 +274,25 @@ where
     }
 }
 
+/// Recheck memory just before dispatch. The initial plan already isolated oversized files.
+pub(crate) fn limit_pending(
+    pending: &mut std::collections::VecDeque<Vec<PathBuf>>,
+    index: usize,
+    scheduler: &demo_scheduling::Scheduler,
+    replays: bool,
+) -> usize {
+    let batch = &mut pending[index];
+    let limit = scheduler.count(batch.iter().map(|path| {
+        estimate_demo_bytes_for_workload(path, replays).unwrap_or(u64::MAX)
+    }));
+    if limit == batch.len() {
+        return 0;
+    }
+    let rest = batch.split_off(limit);
+    pending.insert(index + 1, rest);
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +328,27 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn prefetch_reserves_decompressed_inputs() {
+        assert_eq!(parser_memory(5 * GB, 0, false), 5 * GB);
+        assert_eq!(parser_memory(5 * GB, 1, false), 4 * GB);
+        assert_eq!(parser_memory(17 * GB, 2, true), 15 * GB);
+    }
+
+    #[test]
+    fn splitting_pending_work_preserves_prefetched_batches_and_input_order() {
+        let mut queue = std::collections::VecDeque::from([
+            paths(&["a", "b"]), paths(&["c", "d", "e"]), paths(&["f"]),
+        ]);
+        let plan = demo_scheduling::Scheduler::new(demo_scheduling::Workload::Parse, Path::new("."), 1);
+        assert_eq!(limit_pending(&mut queue, 1, &plan, false), 1);
+        assert_eq!(queue[0], paths(&["a", "b"]));
+        assert_eq!(queue[1], paths(&["c"]));
+        assert_eq!(queue[2], paths(&["d", "e"]));
+        assert_eq!(limit_pending(&mut queue, 1, &plan, true), 0);
+        assert_eq!(queue.into_iter().flatten().collect::<Vec<_>>(), paths(&["a", "b", "c", "d", "e", "f"]));
     }
 
     #[test]

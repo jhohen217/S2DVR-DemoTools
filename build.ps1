@@ -34,7 +34,7 @@ try {
         Invoke-ToolCargo @('test','--locked','--lib','-p','parser','--',
             '--skip','e2e_test::','--skip','parse_demo::cut_recording_tests::',
             '--skip','parse_demo::needed_observer_parity_tests::')
-        Invoke-ToolCargo @('test','--locked','--lib','-p','demo-writer','--features','research')
+        Invoke-ToolCargo @('test','--locked','--lib','-p','demo-writer','-p','demo-scheduling','--features','research')
         Invoke-ToolCargo @('test','--locked','-p','cs2-demo-upgrade','-p','cs2-demo-upgrade-core','-p','extract-ref','-p','cs2-demo-upgrade-wasm')
         # Keep the same host build dependencies as the shipped tools. Otherwise
         # Cargo builds the bundled DuckDB C++ sources a second time.
@@ -57,6 +57,8 @@ $docs = [ordered]@{
     'config.ini.example' = 'demoparser\config.ini.example'
     'faceit.ini.example' = 'demoparser\faceit.ini.example'
     'FACEIT_DOWNLOADS.md' = 'demoparser\docs\FACEIT_DOWNLOADS.md'
+    'Compact-Archive.py' = 'scripts\Compact-Archive.py'
+    'Run-Trimmer.ps1' = 'scripts\Run-Trimmer.ps1'
 }
 foreach ($name in $docs.Keys) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $docs[$name]) -Destination (Join-Path $Stage $name) -Force
