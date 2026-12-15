@@ -2,6 +2,8 @@
 
 Windows command-line tools for parsing, trimming and upgrading Counter-Strike 2 demos. You can run them independently of S2DVR. Download the [Windows x64 package](https://github.com/jhohen217/S2DVR-DemoTools/releases) and extract the entire archive into a new directory.
 
+[What changed in the upgrader](cs2-demo-upgrade/README.md) · [Conversion benchmarks](cs2-demo-upgrade/PERFORMANCE.md#verified-conversion-speed-vs-upstream-v102)
+
 ## Try it on a recording
 
 Run PowerShell from the extracted folder. Use a new output filename and retain the original recording.
@@ -229,4 +231,4 @@ Use [the converter guide](cs2-demo-upgrade/README.md), [S2R format](demoparser/d
 
 This repository is the maintained source for the suite. The parser and writer share src/parser and src/csgoproto. The converter CLI depends on the same demo-writer crate. See [MIT](LICENSE-MIT.txt) for the parser and writer and [GPL-3.0-or-later](cs2-demo-upgrade/LICENSE) for the converter. The parser calls the separately built converter through a binary pipe. Each release includes a corresponding source archive alongside the Windows package. Keep both license files and provide corresponding source when redistributing the converter.
 
-Upstream-specific patches can still be submitted through the [parser fork](https://github.com/jhohen217/demoparser) and [converter fork](https://github.com/jhohen217/cs2-demo-upgrade). Historical audit programs and experimental reports remain in those repositories.
+The [upgrader](cs2-demo-upgrade/README.md) is maintained here. The [archived standalone converter](https://github.com/jhohen217/cs2-demo-upgrade) preserves earlier releases of the source, benchmarks and experiments. The [parser fork](https://github.com/jhohen217/demoparser) remains available for upstream parser contributions.
