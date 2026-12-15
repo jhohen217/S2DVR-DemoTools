@@ -1411,6 +1411,7 @@ dependencies = [
  "smallvec",
  "snap",
  "tempfile",
+ "windows-sys 0.59.0",
  "zstd",
 ]
 

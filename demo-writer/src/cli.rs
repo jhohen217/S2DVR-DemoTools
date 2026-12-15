@@ -415,6 +415,8 @@ enum Command {
     },
     /// Write a trimmed demo.
     Trim(TrimArgs),
+    /// Remove legacy animation records from existing round clips, in folder order.
+    Compact(crate::compact::Args),
 }
 
 #[derive(Args)]
@@ -3288,6 +3290,7 @@ pub fn run_from(args: Vec<std::ffi::OsString>) -> Result<()> {
             *force,
         ),
         Command::Trim(args) => run_trim(args),
+        Command::Compact(args) => crate::compact::run(args),
     }
 }
 

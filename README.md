@@ -24,6 +24,18 @@ Run PowerShell from the extracted folder. Use a new output filename and retain t
 
 The parser and writer discover s2dvr-upgrade beside their executables. Set S2DVR_VERSION_UPGRADE to an absolute executable path to override discovery. Plain parsing and trimming do not require conversion. The converter upgrades protocols 13948–14141, preserves 14155 and newer, and rejects unsupported gaps. Round discovery and parser checks skip the compressed contents of animation headers and animation data. They cannot detect corruption confined to those payloads. A clean structural check cannot establish that a recording contains a complete live round or that a particular game build can play it.
 
+### Compact existing round clips
+
+```powershell
+.\s2dvr-writer.exe compact --in-place --state .\progress .\December24 .\January25
+```
+
+`compact` on the writer or parser processes the named folders in order. It replaces only direct `*_r<number>.dem` files after removing legacy animation frames 16 and 17, correcting the two file offsets and comparing every staged byte with the retained data. Use it for clips where you intend to discard those records. Already compact clips are skipped. Each batch adapts to available memory, CPU count and observed speed. Windows uses sequential reads on rotating disks and bounded parallel reads on SSDs and network shares.
+
+Use the same `--state` directory to resume. It contains the queue lock, per-folder checkpoints, `status.json` and `errors.log`. Create an empty `pause` file there to pause between replacements, remove it to resume, or create `stop` to stop. Use distinct folder names within one state directory. `--limit N` counts checked files including checkpoint hits.
+
+For the Windows console, place `scripts/Compact-Archive.py` beside the writer executable. Use `python Compact-Archive.py --root D:/ --list` to preview the dated folders in chronological order. Replace `--list` with `--in-place` to run. Enter pauses or resumes, and Q requests a stop after the current clip. The progress bar covers the current folder and the ETA covers the queue.
+
 ## Historical CS2 maps
 
 The upgrader and parser look for Valve's compatibility table in the installed CS2 game directory, including Steam library folders. Set `S2DVR_CS2_GAME_DIR` to the directory containing `gameinfo.gi` to prefer another installation. If no table is readable they use the bundled 1.42.0.1 table.

@@ -3,6 +3,7 @@ use anyhow::Context;
 mod bitwriter;
 mod boundary;
 mod cli;
+mod compact;
 mod frame;
 pub mod history;
 mod stack;
